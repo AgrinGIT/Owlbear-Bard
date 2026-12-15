@@ -81,6 +81,7 @@ export interface MasterSettings {
 export type SyncMessage = { type: "STATE"; state: PlaybackState } | { type: "REQUEST_STATE" };
 export type LocalMessage =
   | { type: "UNLOCK" }
+  | { type: "MEDIA_ACCESS_CHANGED" }
   | { type: "PREVIEW"; scene: Scene }
   | { type: "STOP_PREVIEW" }
   | { type: "MASTER"; volume: number; muted: boolean; revision?: number };
@@ -109,6 +110,17 @@ export function sourceKind(track: Track): "audio" | "youtube" {
     const hostname = new URL(track.url).hostname.toLowerCase();
     return hostname === "youtu.be" || hostname === "youtube.com" || hostname.endsWith(".youtube.com") ? "youtube" : "audio";
   } catch { return "audio"; }
+}
+
+export type LinkSource = "invalid" | "youtube" | "suno" | "dropbox" | "audio";
+
+export function classifySourceUrl(value: string): LinkSource {
+  if (!validSourceUrl(value)) return "invalid";
+  const host = new URL(value).hostname.toLowerCase();
+  if (host === "suno.com" || host === "www.suno.com") return "suno";
+  if (host === "youtube.com" || host.endsWith(".youtube.com") || host === "youtu.be") return "youtube";
+  if (host === "dropbox.com" || host === "www.dropbox.com") return "dropbox";
+  return "audio";
 }
 
 export function normalizeAudioUrl(value: string): string {
@@ -280,7 +292,7 @@ export function validSyncMessage(value: unknown): value is SyncMessage {
 export function validLocalMessage(value: unknown): value is LocalMessage {
   const message = record(value);
   if (!message || typeof message.type !== "string" || syncMessageSize(value) > MAX_SYNC_MESSAGE_BYTES) return false;
-  if (message.type === "UNLOCK" || message.type === "STOP_PREVIEW") return true;
+  if (message.type === "UNLOCK" || message.type === "STOP_PREVIEW" || message.type === "MEDIA_ACCESS_CHANGED") return true;
   if (message.type === "PREVIEW") return validScene(message.scene);
   return message.type === "MASTER"
     && numberInRange(message.volume, 0, 100)
