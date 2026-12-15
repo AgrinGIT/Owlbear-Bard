@@ -1,3 +1,5 @@
+import { handleMedia } from "./media-api.mjs";
+
 const SECURITY_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, OPTIONS",
@@ -14,6 +16,8 @@ const SECURITY_HEADERS = {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === "/api/media" || url.pathname.startsWith("/api/media/")) return handleMedia(request, env);
+
     if (url.protocol === "http:" && url.hostname !== "localhost" && url.hostname !== "127.0.0.1") {
       url.protocol = "https:";
       return Response.redirect(url.toString(), 308);
