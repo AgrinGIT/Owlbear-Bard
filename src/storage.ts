@@ -1,12 +1,11 @@
-import { Library, starterLibrary, validLibrary } from "./model";
+import { LIBRARY_KEY, Library, starterLibrary, validLibrary } from "./model";
 
-const DB_NAME = "ambient-forge";
 const STORE_NAME = "library";
 const KEY = "main";
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 1);
+    const request = indexedDB.open(LIBRARY_KEY, 1);
     request.onupgradeneeded = () => request.result.createObjectStore(STORE_NAME);
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
@@ -24,7 +23,7 @@ export async function loadLibrary(): Promise<Library> {
     db.close();
     return validLibrary(value) ? value : starterLibrary();
   } catch {
-    const fallback = localStorage.getItem(DB_NAME);
+    const fallback = localStorage.getItem(LIBRARY_KEY);
     if (fallback) {
       try { const value: unknown = JSON.parse(fallback); if (validLibrary(value)) return value; } catch { /* ignored */ }
     }
@@ -33,7 +32,7 @@ export async function loadLibrary(): Promise<Library> {
 }
 
 export async function saveLibrary(library: Library): Promise<void> {
-  localStorage.setItem(DB_NAME, JSON.stringify(library));
+  localStorage.setItem(LIBRARY_KEY, JSON.stringify(library));
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {

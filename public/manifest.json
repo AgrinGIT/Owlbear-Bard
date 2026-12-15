@@ -1,10 +1,10 @@
 {
-  "name": "Ambient Forge",
+  "name": "Owlbear Bard",
   "description": "Synchronized music and ambience mixer for Owlbear Rodeo",
   "version": "0.1.10",
   "manifest_version": 1,
   "author": "Marevo",
-  "homepage_url": "https://ambient-forge.marevo.workers.dev/about",
+  "homepage_url": "https://github.com/AgrinGIT/Owlbear-Bard",
   "icon": "/icon.svg",
   "permissions": [
     {
@@ -14,7 +14,7 @@
   ],
   "background_url": "/background.html",
   "action": {
-    "title": "Ambient Forge",
+    "title": "Owlbear Bard",
     "icon": "/toolbar-logo-v2.svg",
     "popover": "/",
     "width": 720,

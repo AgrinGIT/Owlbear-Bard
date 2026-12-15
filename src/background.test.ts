@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CHANNEL, LOCAL_CHANNEL, Scene, emptyState } from "./model";
+import { CHANNEL, LOCAL_CHANNEL, MASTER_KEY, Scene, emptyState } from "./model";
 
 const sdk = vi.hoisted(() => ({
+  role: "GM" as "GM" | "PLAYER",
+  sendMessage: vi.fn(),
   ready: null as null | (() => Promise<void>),
   handlers: {} as Record<string, (event: { data: unknown }) => void>,
 }));
@@ -9,10 +11,10 @@ const sdk = vi.hoisted(() => ({
 vi.mock("@owlbear-rodeo/sdk", () => ({
   default: {
     onReady: (callback: () => Promise<void>) => { sdk.ready = callback; },
-    player: { getRole: async () => "GM" },
+    player: { getRole: async () => sdk.role },
     broadcast: {
       onMessage: (channel: string, callback: (event: { data: unknown }) => void) => { sdk.handlers[channel] = callback; },
-      sendMessage: async () => undefined,
+      sendMessage: sdk.sendMessage,
     },
   },
 }));
@@ -83,11 +85,12 @@ function state(scenes: Scene[]) {
 function local(data: unknown) { sdk.handlers[LOCAL_CHANNEL]({ data }); }
 async function flush() { await Promise.resolve(); await Promise.resolve(); }
 
-beforeEach(async () => {
+beforeEach(() => {
   vi.resetModules();
   vi.useFakeTimers();
   vi.setSystemTime(new Date(10_000));
   sdk.ready = null;
+  sdk.sendMessage.mockClear();
   sdk.handlers = {};
   FakeAudio.instances = [];
   FakeYouTubePlayer.instances = [];
@@ -106,13 +109,17 @@ beforeEach(async () => {
   });
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => setTimeout(() => callback(performance.now()), 16));
   vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id));
+});
+
+async function startBackground(role: "GM" | "PLAYER" = "GM") {
+  sdk.role = role;
   await import("./background");
-  const ready = sdk.ready as null | (() => Promise<void>);
+  const ready = sdk.ready;
   if (!ready) throw new Error("Background did not register onReady");
   await ready();
   local({ type: "UNLOCK" });
   await flush();
-});
+}
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -120,7 +127,80 @@ afterEach(() => {
 });
 
 describe("background playback", () => {
+  it("requests and returns the GM mix on the Bard room channel", async () => {
+    await startBackground();
+    expect(Object.keys(sdk.handlers).sort()).toEqual([
+      "io.github.agringit.owlbear-bard/local", "io.github.agringit.owlbear-bard/sync",
+    ]);
+    expect(sdk.sendMessage).toHaveBeenCalledWith(CHANNEL, { type: "REQUEST_STATE" }, { destination: "ALL" });
+    state([scene("a")]);
+    sdk.handlers[CHANNEL]({ data: { type: "REQUEST_STATE" } });
+    expect(sdk.sendMessage).toHaveBeenLastCalledWith(CHANNEL, {
+      type: "STATE", state: expect.objectContaining({ revision: 1, active: [{ scene: scene("a"), startedAt: 1000 }] }),
+    }, { destination: "ALL" });
+  });
+
+  it("keeps player audio silent in GM mode and ignores older room states", async () => {
+    await startBackground("PLAYER");
+    const active = [{ scene: scene("a"), startedAt: 1000 }];
+    const send = (revision: number, scope: "LOCAL" | "GLOBAL") => sdk.handlers[CHANNEL]({
+      data: { type: "STATE", state: { ...emptyState(), revision, active, scope } },
+    });
+    send(2, "LOCAL");
+    send(1, "GLOBAL");
+    expect(FakeAudio.instances.some(item => item.src.startsWith("https:"))).toBe(false);
+    send(3, "GLOBAL");
+    const audio = FakeAudio.instances.find(item => item.src.endsWith("/a.mp3"))!;
+    audio.emit("loadedmetadata");
+    expect(audio.paused).toBe(false);
+    expect(audio.currentTime).toBe(9);
+    sdk.sendMessage.mockClear();
+    sdk.handlers[CHANNEL]({ data: { type: "REQUEST_STATE" } });
+    expect(sdk.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("multiplies track, scene and local volume without replaying or accepting stale settings", async () => {
+    await startBackground();
+    const mix = scene("a");
+    mix.volume = 50;
+    mix.tracks[0].volume = 25;
+    state([mix]);
+    const audio = FakeAudio.instances.find(item => item.src.endsWith("/a.mp3"))!;
+    audio.emit("loadedmetadata");
+    expect(audio.volume).toBeCloseTo(0.1);
+    local({ type: "MASTER", volume: 40, muted: false, revision: 2 });
+    local({ type: "MASTER", volume: 90, muted: true, revision: 1 });
+    vi.advanceTimersByTime(200);
+    expect(audio.volume).toBeCloseTo(0.05);
+    expect(audio.muted).toBe(false);
+    expect(audio.playCalls).toBe(1);
+    expect(JSON.parse(localStorage.getItem(MASTER_KEY)!)).toEqual({ volume: 40, muted: false });
+  });
+
+  it("resumes a paused mix at the previous position without replacing its audio", async () => {
+    await startBackground();
+    const mix = scene("a");
+    state([mix]);
+    const audio = FakeAudio.instances.find(item => item.src.endsWith("/a.mp3"))!;
+    audio.emit("loadedmetadata");
+    const paused = {
+      ...emptyState(), status: "paused", revision: 2, pausedAt: Date.now(),
+      active: [{ scene: mix, startedAt: 1000 }],
+    };
+    sdk.handlers[CHANNEL]({ data: { type: "STATE", state: paused } });
+    expect(audio.paused).toBe(true);
+    vi.advanceTimersByTime(3000);
+    sdk.handlers[CHANNEL]({ data: {
+      type: "STATE", state: { ...emptyState(), revision: 3, active: [{ scene: mix, startedAt: 4000 }] },
+    } });
+    expect(FakeAudio.instances.filter(item => item.src.endsWith("/a.mp3"))).toEqual([audio]);
+    expect(audio.paused).toBe(false);
+    expect(audio.currentTime).toBe(9);
+    expect(audio.playCalls).toBe(2);
+  });
+
   it("keeps other audio playing and fades only the stopped scene", async () => {
+    await startBackground();
     state([scene("a"), scene("b")]);
     await flush();
     const [first, second] = FakeAudio.instances.filter(item => item.src.startsWith("https:"));
@@ -137,6 +217,7 @@ describe("background playback", () => {
   });
 
   it("removes an old fade before rapidly restarting the same audio", async () => {
+    await startBackground();
     state([scene("a")]);
     await flush();
     const first = FakeAudio.instances.find(item => item.src.endsWith("/a.mp3"))!;
@@ -153,6 +234,7 @@ describe("background playback", () => {
   });
 
   it("does not replay an unaffected YouTube track and hard-mutes it at zero", async () => {
+    await startBackground();
     state([scene("a", true), scene("b", true)]);
     await flush();
     const [first, second] = FakeYouTubePlayer.instances;

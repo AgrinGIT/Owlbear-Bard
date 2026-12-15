@@ -1,60 +1,47 @@
-# Ambient Forge
+# Owlbear Bard
 
-![Ambient Forge](public/store-hero.svg)
+Музыкальное расширение для [Owlbear Rodeo](https://www.owlbear.rodeo/) на основе [Ambient Forge](https://github.com/marevoteam-wq/ambient-forge) от Marevo. Репозиторий форка — [AgrinGIT/Owlbear-Bard](https://github.com/AgrinGIT/Owlbear-Bard). Разработка ведётся локально, публичного манифеста Owlbear Bard пока нет.
 
-Ambient Forge is an open-source sound scene mixer for [Owlbear Rodeo](https://www.owlbear.rodeo/). Build layered scenes from music, ambience, voices, and effects, then keep playback synchronized with everyone at your table.
+## Что работает
 
-Latest version: **0.1.10** — smoother playback transitions during rapid scene changes.
+Ведущий собирает звуковые сцены в папках, запускает несколько сцен и дорожек одновременно. Для дорожек доступны громкость, отключение звука, цикл и случайная задержка повтора. У сцены есть своя громкость, плавное начало и затухание. Можно поставить на паузу отдельную сцену или весь микс. У каждого слушателя своя основная громкость.
 
-## Install
+Для проверки используйте прямые HTTPS-ссылки на доступные браузеру MP3, OGG или WAV. Поддерживается преобразование общедоступных ссылок Dropbox. Унаследованный код YouTube сохранён, но перед выпуском нужно изменить способ отображения плеера. [Разбор ограничений](docs/integrations.md).
 
-Add this manifest URL as a custom Owlbear Rodeo extension:
+Интерфейс пока на английском. Загрузка с компьютера, воспроизведение по ссылкам Suno, последовательные плейлисты и переключатель RU/EN входят в [план разработки](docs/development.md).
 
-```text
-https://ambient-forge.marevo.workers.dev/manifest.json
-```
+## Локальный запуск
 
-Learn more at [ambient-forge.marevo.workers.dev/about](https://ambient-forge.marevo.workers.dev/about).
+Подойдёт Node.js 22 от 22.12.0 с npm (ветка 22 используется в CI). Проверено на Node.js 22.15.0 и npm 11.4.1. В корне репозитория выполните
 
-## Features
-
-- Layer multiple tracks in a single sound scene.
-- Organize scenes into colored folders with custom emoji icons.
-- Play direct MP3, OGG, WAV, and YouTube sources.
-- Paste public Dropbox share links without manually changing their URL parameters.
-- Control master, scene, and individual track volume.
-- Pause and resume without restarting a scene.
-- Configure looping, randomized repeat delays, fade in, and fade out.
-- Synchronize playback with the room or keep it private to the game master.
-- Import and export complete libraries as `.aforge` files.
-- Import compatible Djinni music-player libraries.
-- Keep audio playing while the extension popover is closed.
-
-## Development
-
-Requirements: Node.js 20 or newer.
-
-```bash
-npm install
+```sh
+npm ci
+npm run check
 npm run dev
 ```
 
-Add `http://localhost:5173/manifest.json` as a custom extension. For a standalone visual preview, open `http://localhost:5173/?preview=1`.
+В PowerShell при запрете запуска `npm.ps1` используйте `npm.cmd`. Для этих команд не нужны учётная запись Cloudflare, Wrangler, токены или переменные окружения.
 
-Create a production build with:
+- Откройте [предпросмотр](http://localhost:5173/?preview=1), чтобы проверить интерфейс с двумя демонстрационными сценами. Правки временные. Звук и обмен сообщениями требуют комнаты.
+- Для работы в комнате выберите **Add Extension** в профиле Owlbear Rodeo, укажите `http://localhost:5173/manifest.json` и включите расширение в тестовой комнате. [Инструкция Owlbear Rodeo](https://docs.owlbear.rodeo/extensions/tutorial-hello-world/install-your-extension/).
+- Если Vite вывел другой адрес, подставьте его во все ссылки. Для двух участников удобны два профиля браузера на одном компьютере. На другом устройстве `localhost` указывает на само это устройство.
+- Каждый слушатель нажимает **Enable audio**. Ведущий выбирает **New scene**, вставляет ссылку, нажимает **Save scene**, затем запускает сцену с карточки. Фон продолжает воспроизведение при закрытии панели.
 
-```bash
-npm run build
-```
+**Only me** ограничивает воспроизведение ролью GM. В обоих режимах участники получают данные активных сцен, включая URL. Не добавляйте секретные ссылки.
 
-## Data and privacy
+## Перенос библиотеки
 
-Ambient Forge stores your sound library locally in the browser. Use **Export** to make a portable backup before clearing browser data or moving to another device. Room playback state is shared only as needed to synchronize audio in Owlbear Rodeo.
+1. В Ambient Forge нажмите **Export**, чтобы сохранить файл `.aforge`. Старые данные не переносятся и не изменяются автоматически.
+2. Если в Owlbear Bard уже есть сцены, сначала сделайте **Export**. Импорт **заменяет** текущую библиотеку.
+3. В рабочей панели Owlbear Bard нажмите **Import** и выберите файл. Проверьте папки и дорожки после повторного открытия панели. Принимаются также совместимые коллекции Djinni.
 
-## Support and contributions
+Экспорт создаёт `owlbear-bard-YYYY-MM-DD.obard`. Это JSON версии 1 с настройками и адресами дорожек, без самих аудиофайлов и локальной громкости. Лимит импорта — 5 МиБ. Библиотека привязана к браузеру и адресу расширения. Смена порта, домена или переход с localhost на 127.0.0.1 меняет хранилище.
 
-Report bugs or suggest features in [GitHub Issues](https://github.com/marevoteam-wq/ambient-forge/issues). Pull requests are welcome.
+## Для разработчиков
 
-## License
+- [Архитектура и синхронизация](docs/architecture.md)
+- [Варианты подключения Suno и Cloudflare R2, требования YouTube](docs/integrations.md)
+- [Проверки, известные ограничения и следующие этапы](docs/development.md)
+- [Правила работы с репозиторием](AGENTS.md) и [безопасность](SECURITY.md)
 
-Ambient Forge is maintained by **Marevo** and released under the [MIT License](LICENSE).
+Исходный проект Ambient Forge © 2026 Marevo. Лицензия [MIT](LICENSE). История оригинальных версий сохранена в [CHANGELOG.md](CHANGELOG.md).

@@ -1,6 +1,6 @@
 import OBR from "@owlbear-rodeo/sdk";
 import {
-  CHANNEL, LOCAL_CHANNEL, ActiveScene, PlaybackState, Scene, SyncMessage, Track,
+  CHANNEL, LOCAL_CHANNEL, MASTER_KEY, ActiveScene, PlaybackState, Scene, SyncMessage, Track,
   emptyState, masterShouldMute, normalizeAudioUrl, sourceKind, validLocalMessage, validSyncMessage, youtubeId,
 } from "./model";
 
@@ -60,7 +60,7 @@ let audioUnlocked = false;
 
 function loadMaster() {
   try {
-    const value = JSON.parse(localStorage.getItem("ambient-forge-master") || "null") as typeof master | null;
+    const value = JSON.parse(localStorage.getItem(MASTER_KEY) || "null") as typeof master | null;
     if (value && typeof value.volume === "number" && value.volume >= 0 && value.volume <= 100 && typeof value.muted === "boolean") {
       master = value;
     }
@@ -111,7 +111,7 @@ function applyVolume(runtime: Runtime) {
 
 function rampMaster(next: typeof master) {
   master = next;
-  localStorage.setItem("ambient-forge-master", JSON.stringify(master));
+  localStorage.setItem(MASTER_KEY, JSON.stringify(master));
   if (masterFade) cancelAnimationFrame(masterFade);
   const from = masterLevel;
   const to = master.muted ? 0 : master.volume / 100;
@@ -183,7 +183,7 @@ function createAudio(scene: Scene, track: Track, startedAt: number, key: string,
     syncPlayback(runtime);
   });
   audio.addEventListener("ended", () => scheduleRandomRepeat(runtime));
-  audio.addEventListener("error", () => console.warn("Ambient Forge: audio source failed", track.url));
+  audio.addEventListener("error", () => console.warn("Owlbear Bard: audio source failed", track.id));
   applyVolume(runtime);
   return runtime;
 }
@@ -217,7 +217,7 @@ async function createYouTube(scene: Scene, track: Track, startedAt: number, key:
           runtime.player?.playVideo();
         } else scheduleRandomRepeat(runtime);
       },
-      onError: (event: unknown) => console.warn("Ambient Forge: YouTube source failed", event, track.url),
+      onError: (event: unknown) => console.warn("Owlbear Bard: YouTube source failed", event, track.id),
     },
   });
   return runtime;
@@ -335,7 +335,7 @@ function ensureRuntime(active: ActiveScene, track: Track, previewMode = false, s
         activateRuntime(runtime);
       }
     } catch (error) {
-      console.warn("Ambient Forge: source initialization failed", error, track.url);
+      console.warn("Owlbear Bard: source initialization failed", error, track.id);
     } finally {
       if (pendingRuntimes.get(key) === request) pendingRuntimes.delete(key);
     }

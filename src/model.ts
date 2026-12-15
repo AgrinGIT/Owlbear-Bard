@@ -1,4 +1,6 @@
-export const EXTENSION_ID = "com.cucumber.ambient-forge";
+export const EXTENSION_ID = "io.github.agringit.owlbear-bard";
+export const LIBRARY_KEY = `${EXTENSION_ID}/library`;
+export const MASTER_KEY = `${EXTENSION_ID}/master`;
 export const CHANNEL = `${EXTENSION_ID}/sync`;
 export const LOCAL_CHANNEL = `${EXTENSION_ID}/local`;
 export const MAX_SYNC_MESSAGE_BYTES = 15 * 1024;

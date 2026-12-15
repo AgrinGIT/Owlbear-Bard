@@ -1,6 +1,13 @@
 # Changelog
 
-All notable changes to Ambient Forge are documented in this file.
+## Owlbear Bard — Unreleased
+
+- Separated the package, Worker, broadcast channels and browser storage from Ambient Forge.
+- Kept version 1 library imports, including .aforge and Djinni conversion, and switched new backups to .obard.
+- Removed upstream analytics and account settings. Isolated preview edits from saved data.
+- Updated Vite to 6.4.6 and added regression tests for playback, storage and imports.
+
+## Ambient Forge history (Marevo)
 
 ## 0.1.10 - 2026-10-12
 

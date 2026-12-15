@@ -6,6 +6,9 @@ release/
 *.log
 *.zip
 *.aforge
+*.obard
+.dev.vars
+.dev.vars.*
 
 .env
 .env.*

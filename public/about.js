@@ -1,4 +1,5 @@
-const manifestUrl = "https://ambient-forge.marevo.workers.dev/manifest.json";
+const manifestUrl = new URL("/manifest.json", window.location.origin).href;
+document.querySelector(".manifest-box").textContent = manifestUrl;
 
 for (const button of document.querySelectorAll("[data-copy-manifest]")) {
   button.addEventListener("click", async () => {
@@ -7,7 +8,7 @@ for (const button of document.querySelectorAll("[data-copy-manifest]")) {
       await navigator.clipboard.writeText(manifestUrl);
       button.textContent = "Copied!";
     } catch {
-      window.prompt("Copy the Ambient Forge install link:", manifestUrl);
+      window.prompt("Copy the Owlbear Bard install link:", manifestUrl);
     }
     window.setTimeout(() => { button.textContent = original; }, 1800);
   });

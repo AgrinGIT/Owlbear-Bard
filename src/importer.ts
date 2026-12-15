@@ -4,7 +4,7 @@ type JsonRecord = Record<string, unknown>;
 
 export interface ImportedLibrary {
   library: Library;
-  format: "Ambient Forge" | "Djinni";
+  format: "Library v1" | "Djinni";
 }
 
 function record(value: unknown): JsonRecord | null {
@@ -97,7 +97,7 @@ function convertDjinni(value: unknown): Library | null {
 }
 
 export function parseImportedLibrary(value: unknown): ImportedLibrary {
-  if (validLibrary(value)) return { library: value, format: "Ambient Forge" };
+  if (validLibrary(value)) return { library: value, format: "Library v1" };
   const djinni = convertDjinni(value);
   if (djinni) return { library: djinni, format: "Djinni" };
   throw new Error("Unsupported library format");

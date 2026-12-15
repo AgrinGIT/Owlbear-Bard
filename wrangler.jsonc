@@ -1,7 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "ambient-forge",
-  "account_id": "fba852ba7faa4c188d2b5e5fdb04da86",
+  "name": "owlbear-bard",
   "compatibility_date": "2026-08-22",
   "main": "worker.mjs",
   "assets": {

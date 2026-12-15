@@ -3,12 +3,13 @@ import { Picker } from "emoji-picker-element";
 import emojiDataUrl from "emoji-picker-element-data/en/emojibase/data.json?url";
 import "./style.css";
 import {
-  CHANNEL, LOCAL_CHANNEL, LIBRARY_LIMITS, Folder, Library, LocalMessage, PlaybackState,
+  CHANNEL, LOCAL_CHANNEL, MASTER_KEY, LIBRARY_LIMITS, Folder, Library, LocalMessage, PlaybackState,
   Scene, SourceKind, SyncMessage, Track, emptyState, normalizeAudioUrl, starterLibrary, validLocalMessage, validScene, validSourceUrl, validSyncMessage, youtubeId,
 } from "./model";
 import { parseImportedLibrary } from "./importer";
 import { loadLibrary, saveLibrary } from "./storage";
 
+const isPreview = new URLSearchParams(location.search).has("preview");
 const app = document.querySelector<HTMLDivElement>("#app")!;
 let role: "GM" | "PLAYER" = "PLAYER";
 let library: Library = starterLibrary();
@@ -23,7 +24,7 @@ let masterRevision = Date.now() * 1000;
 const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
 
 try {
-  const stored = JSON.parse(localStorage.getItem("ambient-forge-master") || "null") as typeof master | null;
+  const stored = JSON.parse(localStorage.getItem(MASTER_KEY) || "null") as typeof master | null;
   if (stored && typeof stored.volume === "number" && stored.volume >= 0 && stored.volume <= 100 && typeof stored.muted === "boolean") master = stored;
 } catch { /* ignored */ }
 
@@ -42,7 +43,7 @@ function wireEmojiPickers(root: ParentNode = document) {
   root.querySelectorAll<HTMLElement>("[data-emoji-panel]").forEach(panel => {
     const input = byId<HTMLInputElement>(panel.dataset.emojiPanel!);
     const picker = new Picker({ dataSource: emojiDataUrl, locale: "en" });
-    picker.className = "ambient-emoji-picker dark";
+    picker.className = "bard-emoji-picker dark";
     picker.addEventListener("emoji-click", event => {
       if (!event.detail.unicode) return;
       input.value = event.detail.unicode;
@@ -78,12 +79,13 @@ function toast(message: string, error = false) {
 }
 
 async function persist() {
-  await saveLibrary(library);
+  if (!isPreview) await saveLibrary(library);
   render();
 }
 
 async function publish(next: PlaybackState) {
   if (role !== "GM") return;
+  if (isPreview) return toast("Playback requires an Owlbear Rodeo room.");
   const state = { ...next, version: 1 as const, revision: playback.revision + 1, updatedAt: Date.now() };
   const message = { type: "STATE", state } satisfies SyncMessage;
   if (!validSyncMessage(message)) {
@@ -96,6 +98,7 @@ async function publish(next: PlaybackState) {
 }
 
 async function sendLocal(message: LocalMessage) {
+  if (isPreview) return;
   if (!validLocalMessage(message)) {
     toast("This scene is too large to preview. Shorten its source URLs or remove a track.", true);
     return;
@@ -169,12 +172,13 @@ function queueMasterSync() {
 
 function setMaster(volume: number, muted = master.muted) {
   master = { volume: Math.max(0, Math.min(100, volume)), muted };
-  localStorage.setItem("ambient-forge-master", JSON.stringify(master));
+  if (!isPreview) localStorage.setItem(MASTER_KEY, JSON.stringify(master));
   updateMasterControls();
-  queueMasterSync();
+  if (!isPreview) queueMasterSync();
 }
 
 async function enableAudio() {
+  if (isPreview) return toast("Audio requires an Owlbear Rodeo room.");
   audioEnabled = true;
   await sendLocal({ type: "UNLOCK" });
   render();
@@ -219,7 +223,7 @@ function render() {
   app.innerHTML = `
     <div class="shell">
       <header class="topbar">
-        <div class="brand"><img src="/icon.svg"><div><strong>Ambient Forge</strong><span>${isGm ? "Game Master panel" : "Player audio"}</span></div></div>
+        <div class="brand"><img src="/icon.svg" alt=""><div><strong>Owlbear Bard</strong><span>${isPreview ? "Preview · Changes are temporary" : isGm ? "Game Master panel" : "Player audio"}</span></div></div>
         <div class="transport">
           ${isGm ? `<button class="icon-btn" id="pause" title="Pause / resume all" ${playback.active.length ? "" : "disabled"}>${playback.status === "paused" ? "▶" : pauseIcon}</button><button class="icon-btn danger" id="stop-all" title="Stop all" ${playback.active.length ? "" : "disabled"}><span class="stop-icon"></span></button>` : ""}
           <button class="unlock ${audioEnabled ? "ok" : ""}" id="unlock">${audioEnabled ? "✓ Audio enabled" : "▶ Enable audio"}</button>
@@ -235,7 +239,7 @@ function render() {
         <aside class="folders">
           <div class="section-title"><button id="toggle-folders" class="folders-toggle" title="${foldersCollapsed ? "Expand folders" : "Collapse folders"}">${chevronIcon(foldersCollapsed)}</button><span>Folders</span><button id="add-folder" title="New folder">${plusIcon}</button></div>
           <div class="folder-list">${library.folders.map(folder => `<button class="folder ${folder.id === selectedFolder ? "active" : ""}" data-folder="${folder.id}" title="${esc(folder.name)}"><span class="folder-symbol ${folder.icon ? "has-emoji" : ""}">${folder.icon ? `<b>${esc(folder.icon)}</b>` : ""}<i style="background:${esc(folder.color)}"></i></span><span>${esc(folder.name)}</span><em>${library.scenes.filter(s => s.folderId === folder.id).length}</em></button>`).join("")}</div>
-          <div class="library-actions"><button id="import" title="Import Ambient Forge, JSON, or Djinni library">${importIcon}<span>Import</span></button><button id="export">${exportIcon}<span>Export</span></button><button id="delete-all-scenes" class="delete-all-scenes">Delete all folders &amp; scenes</button><input id="import-file" type="file" accept=".aforge,.json,.djinni,.txt,application/json,text/plain" hidden></div>
+          <div class="library-actions"><button id="import" title="Import an Owlbear Bard, Ambient Forge, JSON or Djinni library">${importIcon}<span>Import</span></button><button id="export">${exportIcon}<span>Export</span></button><button id="delete-all-scenes" class="delete-all-scenes">Delete all folders &amp; scenes</button><input id="import-file" type="file" accept=".obard,.aforge,.json,.djinni,.txt,application/json,text/plain" hidden></div>
         </aside>
         <section class="scenes">
           <div class="scene-heading"><div><span>Scenes</span><h2>${esc(currentFolder?.name || "No folder")}</h2></div><div class="heading-actions"><button id="edit-folder" class="secondary" ${currentFolder ? "" : "disabled"}>Folder settings</button><button id="add-scene" class="primary" ${currentFolder ? "" : "disabled"}>${plusIcon}<span>New scene</span></button></div></div>
@@ -315,7 +319,7 @@ function wireGm() {
       if (!scene) return;
       const updatedScene = { ...scene, volume };
       library = { ...library, scenes: library.scenes.map(item => item.id === sceneId ? updatedScene : item) };
-      await saveLibrary(library);
+      if (!isPreview) await saveLibrary(library);
       if (isActive(sceneId)) {
         await publish({ ...playback, active: playback.active.map(item => item.scene.id === sceneId ? { ...item, scene: updatedScene } : item) });
       } else if (previewSceneId === sceneId) {
@@ -519,7 +523,7 @@ function openDeleteAllDialog() {
 function exportLibrary() {
   const blob = new Blob([JSON.stringify(library, null, 2)], { type: "application/json" });
   const link = document.createElement("a");
-  link.href = URL.createObjectURL(blob); link.download = `ambient-forge-${new Date().toISOString().slice(0, 10)}.aforge`;
+  link.href = URL.createObjectURL(blob); link.download = `owlbear-bard-${new Date().toISOString().slice(0, 10)}.obard`;
   link.click(); URL.revokeObjectURL(link.href); toast("Backup saved");
 }
 
@@ -536,15 +540,11 @@ async function importLibrary(file?: File) {
     await persist();
     const trackCount = library.scenes.reduce((total, scene) => total + scene.tracks.length, 0);
     toast(`Imported ${parsed.format}: ${library.folders.length} folders, ${library.scenes.length} scenes, ${trackCount} tracks`);
-  } catch { toast("Could not import this file. Use an Ambient Forge or Djinni library.", true); }
+  } catch { toast("Could not import this file. Use an Owlbear Bard, Ambient Forge or Djinni library.", true); }
 }
 
 async function startOwlbear() {
   [role, library] = await Promise.all([OBR.player.getRole(), loadLibrary()]);
-  if (library.folders.some(folder => folder.name === "Мои сцены")) {
-    library = { ...library, folders: library.folders.map(folder => folder.name === "Мои сцены" ? { ...folder, name: "My scenes" } : folder) };
-    await saveLibrary(library);
-  }
   selectedFolder = library.folders[0]?.id || "";
   OBR.broadcast.onMessage(CHANNEL, ({ data }) => {
     if (!validSyncMessage(data)) return;
@@ -556,7 +556,7 @@ async function startOwlbear() {
   void OBR.broadcast.sendMessage(CHANNEL, { type: "REQUEST_STATE" } satisfies SyncMessage, { destination: "ALL" });
 }
 
-if (new URLSearchParams(location.search).has("preview")) {
+if (isPreview) {
   role = "GM";
   const folderId = library.folders[0].id;
   library.scenes = [

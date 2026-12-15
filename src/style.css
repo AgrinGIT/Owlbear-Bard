@@ -954,7 +954,7 @@ dialog select:focus {
   border-radius: 13px;
   box-shadow: 0 18px 55px rgba(0, 0, 0, 0.65);
 }
-.ambient-emoji-picker {
+.bard-emoji-picker {
   width: 370px;
   height: 330px;
   max-width: min(370px, calc(100vw - 40px));

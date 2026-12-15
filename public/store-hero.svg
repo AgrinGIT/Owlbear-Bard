@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-labelledby="title desc">
-  <title id="title">Ambient Forge for Owlbear Rodeo</title>
-  <desc id="desc">A branded preview of the Ambient Forge synchronized sound scene mixer.</desc>
+  <title id="title">Owlbear Bard for Owlbear Rodeo</title>
+  <desc id="desc">A branded preview of the Owlbear Bard synchronized sound scene mixer.</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop stop-color="#0e0b17"/>
@@ -35,7 +35,7 @@
     <circle cx="52" cy="52" r="6" fill="#ff668a"/>
   </g>
 
-  <text x="170" y="104" fill="#ffffff" font-family="Inter,Segoe UI,sans-serif" font-size="44" font-weight="750">Ambient Forge</text>
+  <text x="170" y="104" fill="#ffffff" font-family="Inter,Segoe UI,sans-serif" font-size="44" font-weight="750">Owlbear Bard</text>
   <text x="172" y="140" fill="#b9abc9" font-family="Inter,Segoe UI,sans-serif" font-size="20">Synchronized sound scenes for Owlbear Rodeo</text>
 
   <g transform="translate(70 190)" filter="url(#shadow)">
