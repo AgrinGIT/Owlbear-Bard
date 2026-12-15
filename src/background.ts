@@ -1,6 +1,6 @@
 import OBR from "@owlbear-rodeo/sdk";
 import {
-  CHANNEL, LOCAL_CHANNEL, MASTER_KEY, ActiveScene, PlaybackState, Scene, SyncMessage, Track,
+  CHANNEL, LOCAL_CHANNEL, MASTER_KEY, ActiveScene, PlaybackState, Scene, SyncMessage, Track, detectSource, uploadedSource,
   emptyState, masterShouldMute, normalizeAudioUrl, sourceKind, validLocalMessage, validSyncMessage, youtubeId,
 } from "./model";
 
@@ -308,7 +308,7 @@ function activateRuntime(runtime: Runtime) {
 
 function ensureRuntime(active: ActiveScene, track: Track, previewMode = false, session = 0) {
   const key = `${previewMode ? "preview" : active.scene.id}:${track.id}`;
-  if (!track.url.trim()) return;
+  if (!track.url.trim() || detectSource(track.url) === "Suno") return;
   const source = trackSource(track);
   const pending = pendingRuntimes.get(key);
   if (pending && pending.active.startedAt === active.startedAt && pending.source === source && pending.previewRevision === session) return;
@@ -397,7 +397,14 @@ async function unlock() {
   await silence.play().catch(() => undefined);
   silence.pause();
   audioUnlocked = true;
-  for (const runtime of liveRuntimes) syncPlayback(runtime);
+  for (const runtime of liveRuntimes) {
+    if (runtime.audio?.error && uploadedSource(runtime.track.url) && !runtime.retiring) {
+      runtime.ready = false;
+      runtime.playbackRequested = undefined;
+      runtime.audio.load();
+    }
+    syncPlayback(runtime);
+  }
 }
 
 OBR.onReady(async () => {

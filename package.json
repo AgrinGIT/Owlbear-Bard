@@ -16,6 +16,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --configLoader runner",
+    "dev:r2": "npm run build && node local-r2.mjs",
     "build": "tsc && vite build --configLoader runner",
     "preview": "vite preview",
     "test": "vitest run",
@@ -27,6 +28,7 @@
     "emoji-picker-element-data": "^1.8.0"
   },
   "devDependencies": {
+    "miniflare": "5.20261210.0",
     "typescript": "^5.7.2",
     "vite": "^6.4.6",
     "vitest": "^5.0.4"

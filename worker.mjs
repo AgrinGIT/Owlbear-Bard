@@ -1,3 +1,5 @@
+import { musicApi } from "./music-api.mjs";
+
 const SECURITY_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, OPTIONS",
@@ -18,6 +20,8 @@ export default {
       url.protocol = "https:";
       return Response.redirect(url.toString(), 308);
     }
+
+    if (url.pathname.startsWith("/api/")) return musicApi(request, env);
 
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: SECURITY_HEADERS });

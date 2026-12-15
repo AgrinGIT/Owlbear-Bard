@@ -4,10 +4,12 @@ import emojiDataUrl from "emoji-picker-element-data/en/emojibase/data.json?url";
 import "./style.css";
 import {
   CHANNEL, LOCAL_CHANNEL, MASTER_KEY, LIBRARY_LIMITS, Folder, Library, LocalMessage, PlaybackState,
+  detectSource, uploadedSource, validLibrary,
   Scene, SourceKind, SyncMessage, Track, emptyState, normalizeAudioUrl, starterLibrary, validLocalMessage, validScene, validSourceUrl, validSyncMessage, youtubeId,
 } from "./model";
 import { parseImportedLibrary } from "./importer";
 import { loadLibrary, saveLibrary } from "./storage";
+import { openMusic } from "./music";
 
 const isPreview = new URLSearchParams(location.search).has("preview");
 const app = document.querySelector<HTMLDivElement>("#app")!;
@@ -74,7 +76,7 @@ function toast(message: string, error = false) {
   const node = document.createElement("div");
   node.className = `toast${error ? " error" : ""}`;
   node.textContent = message;
-  document.body.append(node);
+  (document.querySelector("dialog[open]") ?? document.body).append(node);
   setTimeout(() => node.remove(), 2600);
 }
 
@@ -85,6 +87,9 @@ async function persist() {
 
 async function publish(next: PlaybackState) {
   if (role !== "GM") return;
+  if (next.active.some(item => item.scene.tracks.some(track => detectSource(track.url) === "Suno"))) {
+    return toast(sunoMessage, true);
+  }
   if (isPreview) return toast("Playback requires an Owlbear Rodeo room.");
   const state = { ...next, version: 1 as const, revision: playback.revision + 1, updatedAt: Date.now() };
   const message = { type: "STATE", state } satisfies SyncMessage;
@@ -223,8 +228,9 @@ function render() {
   app.innerHTML = `
     <div class="shell">
       <header class="topbar">
-        <div class="brand"><img src="/icon.svg" alt=""><div><strong>Owlbear Bard</strong><span>${isPreview ? "Preview · Changes are temporary" : isGm ? "Game Master panel" : "Player audio"}</span></div></div>
+        <div class="brand"><img src="/icon.svg" alt=""><div><strong>Owlbear Bard</strong><span>${isPreview ? "Preview · Scenes are temporary" : isGm ? "Game Master panel" : "Player audio"}</span></div></div>
         <div class="transport">
+          <button class="secondary music-open" id="music">♫ Music</button>
           ${isGm ? `<button class="icon-btn" id="pause" title="Pause / resume all" ${playback.active.length ? "" : "disabled"}>${playback.status === "paused" ? "▶" : pauseIcon}</button><button class="icon-btn danger" id="stop-all" title="Stop all" ${playback.active.length ? "" : "disabled"}><span class="stop-icon"></span></button>` : ""}
           <button class="unlock ${audioEnabled ? "ok" : ""}" id="unlock">${audioEnabled ? "✓ Audio enabled" : "▶ Enable audio"}</button>
         </div>
@@ -256,7 +262,11 @@ function render() {
 }
 
 function playerView() {
-  return `<main class="player-view"><div class="player-orb ${playback.status}"><span>♫</span></div><h2>${playback.active.length ? `${playback.active.length} active scene${playback.active.length === 1 ? "" : "s"}` : "Waiting for audio"}</h2><p>${playback.scope === "LOCAL" ? "The GM selected local mode, so audio will be shared another way." : "Keep the extension open. This volume control affects only your browser."}</p></main>`;
+  const uploaded = playback.active.some(item => item.scene.tracks.some(track => uploadedSource(track.url)));
+  const help = playback.scope === "LOCAL" ? "Only game masters can hear this mix."
+    : uploaded ? "For uploaded tracks, connect with your listener code in Music, then enable audio."
+    : "This volume control affects only your browser.";
+  return `<main class="player-view"><div class="player-orb ${playback.status}"><span>♫</span></div><h2>${playback.active.length ? `${playback.active.length} active scene${playback.active.length === 1 ? "" : "s"}` : "Waiting for audio"}</h2><p>${help}</p></main>`;
 }
 
 function sceneCard(scene: Scene) {
@@ -272,6 +282,7 @@ function sceneCard(scene: Scene) {
 }
 
 function wireCommon() {
+  byId("music").onclick = () => musicLibrary("New scene", track => openSceneDialog(undefined, track));
   byId<HTMLButtonElement>("unlock").onclick = () => void enableAudio();
   byId<HTMLButtonElement>("mute").onclick = () => setMaster(master.volume, !master.muted);
   byId<HTMLInputElement>("master-volume").oninput = event => {
@@ -384,7 +395,19 @@ function newTrack(): Track {
   return { id: crypto.randomUUID(), name: "New track", url: "", kind: "auto", volume: 100, muted: false, loop: true, delayMin: 0, delayMax: 0 };
 }
 
-function openSceneDialog(existing?: Scene) {
+const sunoMessage = "Suno links cannot play here. If you have permission, download the audio in Suno and upload it via Music.";
+
+function musicLibrary(action: string, pick: (track: Track) => void, draft?: Scene) {
+  openMusic({
+    action, manager: role === "GM",
+    pick: (url, name) => pick({ ...newTrack(), name, url, kind: "audio" }),
+    inUse: url => [...library.scenes, ...playback.active.map(item => item.scene), ...(draft ? [draft] : [])]
+      .some(scene => scene.tracks.some(track => track.url === url)),
+    authorized: () => { if (audioEnabled) void sendLocal({ type: "UNLOCK" }); },
+  });
+}
+
+function openSceneDialog(existing?: Scene, initial?: Track) {
   if (!existing && library.scenes.length >= LIBRARY_LIMITS.scenes) {
     toast(`A library can contain up to ${LIBRARY_LIMITS.scenes} scenes.`, true);
     return;
@@ -392,13 +415,14 @@ function openSceneDialog(existing?: Scene) {
   let draft: Scene = existing ? structuredClone(existing) : {
     id: crypto.randomUUID(), folderId: selectedFolder, name: "New scene", icon: "♫", color: library.folders.find(f => f.id === selectedFolder)?.color || "#8b6ff7", volume: 80, fadeIn: 0, fadeOut: 3, tracks: [newTrack()],
   };
+  if (initial) { draft.name = initial.name.slice(0, 50); draft.tracks = [initial]; }
   for (const track of draft.tracks) track.url = normalizeAudioUrl(track.url);
   const dialog = dialogShell(existing ? "Edit scene" : "New sound scene", `<div id="scene-editor"></div>`, true);
   const draw = () => {
     byId<HTMLDivElement>("scene-editor").innerHTML = `
       <div class="scene-fields">${emojiField("scene-icon", draft.icon, "Icon")}<label>Name<input id="scene-name" maxlength="50" value="${esc(draft.name)}"></label><label>Color<input id="scene-color" type="color" value="${draft.color}"></label></div>
       <div class="settings-row"><label>Volume <b id="scene-volume-value">${draft.volume}%</b><input id="scene-volume-input" type="range" min="0" max="100" value="${draft.volume}" style="--range-value:${draft.volume}%"></label><label>Fade in, sec.${numberInput(`id="fade-in" min="0" max="30" step="0.5" value="${draft.fadeIn}"`, "Fade in")}</label><label>Fade out, sec.${numberInput(`id="fade-out" min="0" max="30" step="0.5" value="${draft.fadeOut}"`, "Fade out")}</label></div>
-      <div class="tracks-title"><div><strong>Tracks</strong><span>MP3, OGG, WAV, Dropbox, or YouTube</span></div><button type="button" id="add-track" class="secondary">${plusIcon}<span>Add track</span></button></div>
+      <div class="tracks-title"><div><strong>Tracks</strong><span>Audio, Dropbox or YouTube</span></div><button type="button" id="choose-music" class="secondary">♫ Music</button><button type="button" id="add-track" class="secondary">${plusIcon}<span>Add track</span></button></div>
       <div class="track-list">${draft.tracks.map((track, index) => trackRow(track, index)).join("")}</div>
       <div class="dialog-actions"><span></span><button value="cancel" class="secondary">Cancel</button><button type="button" id="save-scene" class="primary">Save scene</button></div>`;
     wireDraft();
@@ -433,6 +457,30 @@ function openSceneDialog(existing?: Scene) {
       toast("Dropbox link prepared for playback");
     };
     document.querySelectorAll<HTMLInputElement>("[data-field=url]").forEach(input => {
+      const hint = document.createElement("small");
+      hint.className = "source-hint";
+      input.after(hint);
+      const detect = () => {
+        const value = input.value.trim();
+        const type = detectSource(value);
+        hint.textContent = !value ? "" : type === "Suno" ? sunoMessage : type;
+        hint.classList.toggle("failed", type === "Suno" || type === "Invalid URL");
+        if (uploadedSource(value)) {
+          const kind = input.closest(".track-main")!.querySelector<HTMLSelectElement>("select")!;
+          kind.value = "audio";
+          kind.disabled = true;
+          input.readOnly = true;
+          input.hidden = true;
+          const replace = document.createElement("button");
+          replace.type = "button";
+          replace.className = "secondary";
+          replace.textContent = "Replace";
+          replace.onclick = () => chooseMusic(Number(input.closest<HTMLElement>("[data-track-row]")!.dataset.trackRow));
+          hint.append(" ", replace);
+        }
+      };
+      detect();
+      input.addEventListener("input", detect);
       input.addEventListener("change", () => normalizeUrlInput(input));
       input.addEventListener("paste", () => window.setTimeout(() => normalizeUrlInput(input), 0));
     });
@@ -441,6 +489,17 @@ function openSceneDialog(existing?: Scene) {
       input.style.setProperty("--range-value", `${input.value}%`);
       byId("scene-volume-value").textContent = `${input.value}%`;
     };
+    function chooseMusic(target?: number) {
+      syncDraft();
+      const index = target ?? draft.tracks.findIndex(track => !track.url || detectSource(track.url) === "Suno");
+      if (index < 0 && draft.tracks.length >= LIBRARY_LIMITS.tracksPerScene) return toast("Track limit reached.", true);
+      musicLibrary("Use track", track => {
+        if (index < 0) draft.tracks.push(track);
+        else Object.assign(draft.tracks[index], { name: track.name, url: track.url, kind: track.kind });
+        draw();
+      }, draft);
+    }
+    byId("choose-music").onclick = () => chooseMusic();
     byId<HTMLButtonElement>("add-track").onclick = () => {
       syncDraft();
       if (draft.tracks.length >= LIBRARY_LIMITS.tracksPerScene) {
@@ -462,9 +521,12 @@ function openSceneDialog(existing?: Scene) {
         track.url = normalized;
       }
       if (draft.tracks.some(track => !validSourceUrl(track.url))) return toast("Use a valid HTTP or HTTPS audio URL", true);
-      if (draft.tracks.some(track => track.kind === "youtube" && !youtubeId(track.url))) return toast("Use a valid YouTube URL", true);
+      if (draft.tracks.some(track => detectSource(track.url) === "Suno")) return toast(sunoMessage, true);
+      if (draft.tracks.some(track => (track.kind === "youtube" || detectSource(track.url) === "YouTube") && !youtubeId(track.url))) return toast("Use a valid YouTube URL", true);
       if (!validScene(draft)) return toast("Check the scene fields and track settings", true);
-      library = existing ? { ...library, scenes: library.scenes.map(scene => scene.id === existing.id ? draft : scene) } : { ...library, scenes: [...library.scenes, draft] };
+      const next = existing ? { ...library, scenes: library.scenes.map(scene => scene.id === existing.id ? draft : scene) } : { ...library, scenes: [...library.scenes, draft] };
+      if (!validLibrary(next)) return toast("Check the library size and total track count.", true);
+      library = next;
       dialog.close(); await persist();
       if (isActive(draft.id)) await publish({ ...playback, active: playback.active.map(item => item.scene.id === draft.id ? { ...item, scene: draft } : item) });
       if (normalizedDropboxLinks > 0) toast("Dropbox link prepared for playback");

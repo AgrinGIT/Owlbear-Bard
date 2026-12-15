@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   LIBRARY_LIMITS, MAX_SYNC_MESSAGE_BYTES, Library, PlaybackState, Scene, masterShouldMute, normalizeAudioUrl, syncMessageSize,
-  validLibrary, validLocalMessage, validPlaybackState, validSourceUrl, validSyncMessage,
+  validLibrary, validLocalMessage, validPlaybackState, validSourceUrl, validSyncMessage, detectSource,
 } from "./model";
 
 const folder = { id: "folder-1", name: "Forest", color: "#20aa70", icon: "🌲" };
@@ -36,6 +36,28 @@ describe("library validation", () => {
 });
 
 describe("audio URL normalization", () => {
+  it.each([
+    ["https://suno.com/s/abc123?share=true", "Suno"],
+    ["https://www.suno.com/song/abc", "Suno"],
+    ["https://suno.com.example.org/track.mp3", "Direct audio"],
+    ["https://youtu.be/abcdefghijk", "YouTube"],
+    ["https://www.dropbox.com/s/track.mp3", "Dropbox"],
+    ["file:///track.wav", "Invalid URL"],
+  ])("detects %s without a network request", (url, kind) => {
+    expect(detectSource(url)).toBe(kind);
+  });
+
+  it("allows only canonical uploaded paths in v1 libraries and room snapshots", () => {
+    const url = "/api/music/" + "a".repeat(64);
+    const copy = structuredClone(library);
+    copy.scenes[0].tracks[0].url = url;
+    expect(validLibrary(copy)).toBe(true);
+    expect(detectSource(url)).toBe("Uploaded audio");
+    for (const invalid of [url + "?token=abc", "//example.org/x", "/api/music/../x", url.slice(1)]) {
+      expect(validSourceUrl(invalid)).toBe(false);
+    }
+  });
+
   it("converts Dropbox share links to direct browser-renderable URLs", () => {
     expect(normalizeAudioUrl("https://www.dropbox.com/scl/fi/token/rain.mp3?rlkey=secret&dl=0"))
       .toBe("https://www.dropbox.com/scl/fi/token/rain.mp3?rlkey=secret&raw=1");

@@ -4,8 +4,9 @@ Please report vulnerabilities privately to the maintainers of [AgrinGIT/Owlbear-
 
 ## Data boundaries
 
-- The library is stored in the browser. Exported backups contain source URLs. Treat them as sensitive.
+- Scene definitions are stored in the browser. Exported backups contain URLs and local media references. Treat them as sensitive.
 - Active scene data, including URLs, is sent to the room even in **Only me** mode. This mode controls playback. It offers no confidentiality.
 - Each listener loads media directly from the source. Use trusted HTTPS hosts. The current schema accepts HTTP(S) URLs without embedded usernames or passwords.
 - Message validation checks structure and size. It does not authenticate the sender as GM. Do not authorize storage access based on client role or channel name.
-- The Worker serves static assets. There is no upload endpoint or R2 binding. Keep secrets out of client code, Vite variables, backups and logs.
+- The music API requires the local emulator. One instance serves one library. The owner code allows changes. The listener code allows reading any known file in this library. Scope is independent of room membership. Use separate browser profiles and only trusted local test data.
+- Stop the server to invalidate access codes and sessions. Never publish the emulator, the access file, .wrangler data or codes. Keep secrets out of client code, Vite variables, backups and logs.

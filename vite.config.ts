@@ -3,6 +3,7 @@
 export default defineConfig({
   server: {
     cors: true,
+    fs: { deny: [".env", ".env.*", "*.{crt,pem}", "**/.git/**", "**/.wrangler/**", "**/.dev.vars*"] },
   },
   optimizeDeps: {
     exclude: ["@owlbear-rodeo/sdk"],

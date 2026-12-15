@@ -103,12 +103,23 @@ export const starterLibrary = (): Library => {
   };
 };
 
+export const uploadedSource = (url: string) => /^\/api\/music\/[a-f0-9]{64}$/.test(url);
+
+export function detectSource(value: string) {
+  if (uploadedSource(value)) return "Uploaded audio";
+  if (!validSourceUrl(value)) return "Invalid URL";
+  try {
+    const hostname = new URL(value).hostname.toLowerCase().replace(/\.$/, "");
+    if (/(^|\.)suno\.(com|ai)$/.test(hostname)) return "Suno";
+    if (hostname === "youtu.be" || hostname === "youtube.com" || hostname.endsWith(".youtube.com")) return "YouTube";
+    if (hostname === "dropbox.com" || hostname === "www.dropbox.com") return "Dropbox";
+    return "Direct audio";
+  } catch { return "Invalid URL"; }
+}
+
 export function sourceKind(track: Track): "audio" | "youtube" {
   if (track.kind !== "auto") return track.kind;
-  try {
-    const hostname = new URL(track.url).hostname.toLowerCase();
-    return hostname === "youtu.be" || hostname === "youtube.com" || hostname.endsWith(".youtube.com") ? "youtube" : "audio";
-  } catch { return "audio"; }
+  return detectSource(track.url) === "YouTube" ? "youtube" : "audio";
 }
 
 export function normalizeAudioUrl(value: string): string {
@@ -133,6 +144,7 @@ export function masterShouldMute(master: MasterSettings, level: number): boolean
 
 export function validSourceUrl(value: unknown): value is string {
   if (typeof value !== "string" || !value.trim() || value.length > LIBRARY_LIMITS.urlLength) return false;
+  if (uploadedSource(value)) return true;
   try {
     const url = new URL(value);
     return (url.protocol === "https:" || url.protocol === "http:")

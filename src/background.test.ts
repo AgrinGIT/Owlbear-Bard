@@ -127,6 +127,36 @@ afterEach(() => {
 });
 
 describe("background playback", () => {
+  it("plays the same uploaded file in two scenes for a player, with independent gains and fades", async () => {
+    await startBackground("PLAYER");
+    const one = scene("a"), two = scene("b");
+    const url = "/api/music/" + "a".repeat(64);
+    one.tracks[0].url = two.tracks[0].url = url;
+    two.tracks[0].volume = 50;
+    state([one, two]);
+    const copies = FakeAudio.instances.filter(item => item.src === url);
+    expect(copies).toHaveLength(2);
+    for (const audio of copies) {
+      audio.emit("loadedmetadata");
+      expect(audio.loop).toBe(true);
+      expect(audio.paused).toBe(false);
+    }
+    expect(copies[1].volume).toBeCloseTo(0.4);
+    state([two]);
+    vi.advanceTimersByTime(2300);
+    expect(copies[0].paused).toBe(true);
+    expect(copies[1].playCalls).toBe(1);
+    expect(copies[1].paused).toBe(false);
+  });
+
+  it("does not request Suno pages from imported or remote scenes", async () => {
+    await startBackground("PLAYER");
+    const mix = scene("a");
+    mix.tracks[0].url = "https://suno.com/s/test";
+    state([mix]);
+    expect(FakeAudio.instances.some(audio => audio.src.includes("suno.com"))).toBe(false);
+  });
+
   it("requests and returns the GM mix on the Bard room channel", async () => {
     await startBackground();
     expect(Object.keys(sdk.handlers).sort()).toEqual([
