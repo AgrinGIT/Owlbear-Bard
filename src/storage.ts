@@ -23,23 +23,31 @@ export async function loadLibrary(initialFolder?: string): Promise<Library> {
     db.close();
     return validLibrary(value) ? value : starterLibrary(initialFolder);
   } catch {
-    const fallback = localStorage.getItem(LIBRARY_KEY);
-    if (fallback) {
-      try { const value: unknown = JSON.parse(fallback); if (validLibrary(value)) return value; } catch { /* ignored */ }
-    }
+    try {
+      const value: unknown = JSON.parse(localStorage.getItem(LIBRARY_KEY) ?? "null");
+      if (validLibrary(value)) return value;
+    } catch { /* Storage may be blocked inside the extension iframe. */ }
     return starterLibrary(initialFolder);
   }
 }
 
 export async function saveLibrary(library: Library): Promise<void> {
-  localStorage.setItem(LIBRARY_KEY, JSON.stringify(library));
+  let backup = false;
+  try {
+    localStorage.setItem(LIBRARY_KEY, JSON.stringify(library));
+    backup = true;
+  } catch { /* IndexedDB may still be available. */ }
   try {
     const db = await openDb();
-    await new Promise<void>((resolve, reject) => {
-      const request = db.transaction(STORE_NAME, "readwrite").objectStore(STORE_NAME).put(library, KEY);
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error);
-    });
-    db.close();
-  } catch { /* localStorage remains as fallback */ }
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const transaction = db.transaction(STORE_NAME, "readwrite");
+        transaction.oncomplete = () => resolve();
+        transaction.onabort = () => reject(transaction.error);
+        transaction.objectStore(STORE_NAME).put(library, KEY);
+      });
+    } finally { db.close(); }
+  } catch (error) {
+    if (!backup) throw error;
+  }
 }

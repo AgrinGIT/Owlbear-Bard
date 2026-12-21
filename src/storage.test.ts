@@ -22,3 +22,27 @@ it("isolates IndexedDB and fallback storage from Ambient Forge on the same origi
   expect(values.get("ambient-forge")).toBe(old);
   expect(values.has(MASTER_KEY)).toBe(false);
 });
+
+it("allows the listener panel to start with storage blocked and reports a failed save", async () => {
+  vi.stubGlobal("indexedDB", undefined);
+  vi.stubGlobal("localStorage", undefined);
+  const library = await loadLibrary("Temporary");
+  expect(library.folders[0].name).toBe("Temporary");
+  await expect(saveLibrary(library)).rejects.toThrow();
+});
+
+it("can commit to IndexedDB when localStorage is denied", async () => {
+  vi.stubGlobal("localStorage", undefined);
+  const put = vi.fn(() => queueMicrotask(() => transaction.oncomplete()));
+  const transaction = { objectStore: () => ({ put }), oncomplete: () => {} };
+  const close = vi.fn();
+  vi.stubGlobal("indexedDB", { open() {
+    const request = { result: { transaction: () => transaction, close }, onsuccess: () => {} };
+    queueMicrotask(() => request.onsuccess());
+    return request;
+  } });
+  const library = starterLibrary();
+  await saveLibrary(library);
+  expect(put).toHaveBeenCalledWith(library, "main");
+  expect(close).toHaveBeenCalledOnce();
+});

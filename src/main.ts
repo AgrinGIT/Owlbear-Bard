@@ -1,3 +1,5 @@
+import { broadcast, Room } from "./room";
+import { Issue, isHealth } from "./health";
 import OBR from "@owlbear-rodeo/sdk";
 import { Picker } from "emoji-picker-element";
 import emojiDataUrl from "emoji-picker-element-data/en/emojibase/data.json?url";
@@ -10,13 +12,26 @@ import { esc, collectionView, editor, transport, wireTransport } from "./panel";
 import {
   CHANNEL, LOCAL_CHANNEL, MASTER_KEY, LIBRARY_LIMITS, Folder, Playlist, Song, migrateLibrary, LocalMessage, PlaybackState,
   detectSource, uploadedSource, validLibrary,
-  Scene, SourceKind, SyncMessage, Track, emptyState, normalizeAudioUrl, starterLibrary, validLocalMessage, validScene, validSourceUrl, validSyncMessage, youtubeId,
+  Scene, SourceKind, SyncMessage, Track, emptyState, normalizeAudioUrl, starterLibrary, validLocalMessage, validScene, validSourceUrl, validSyncMessage, publicMix, shareable, sourceKind,
 } from "./model";
 import { parseImportedLibrary } from "./importer";
 import { loadLibrary, saveLibrary } from "./storage";
 import { openMusic } from "./music";
 
 initLanguage();
+const room = new Room();
+let lastSnapshot = 0;
+let issue: Issue | undefined;
+const issueLabels: Record<Issue, string> = {
+  blocked: "Playback blocked. Click Enable audio.",
+  session: "Session expired. Reconnect in Library, then enable audio.",
+  missing: "File missing. Restore it in Library.",
+  codec: "Unsupported codec or unreadable audio. Check the file.",
+  network: "Audio network error. Reconnect and enable audio.",
+  loading: "Buffering audio…",
+  source: "Audio unavailable. Check the source and enable audio.",
+};
+const youtubeHint = () => t("YouTube requires a visible player. Replace this track with an audio file.");
 let audition: { id: string; done: (failed: boolean) => void } | undefined;
 
 type Section = "Scenes" | "Playlists" | "Effects" | "Settings";
@@ -95,25 +110,48 @@ function toast(message: string, error = false) {
 }
 
 async function persist() {
-  if (!isPreview) await saveLibrary(library);
+  if (!isPreview) {
+    try { await saveLibrary(library); }
+    catch { toast(t("Storage unavailable. Export your changes before closing the panel."), true); }
+  }
   render();
 }
 
 async function publish(next: PlaybackState) {
   if (role !== "GM") return;
-  if (next.active.some(item => item.scene.tracks.some(track => detectSource(track.url) === "Suno"))) {
-    return toast(sunoMessage(), true);
+  const active = next.active.map(item => ({ ...item, scene: { ...item.scene,
+    tracks: item.scene.tracks.filter(track => sourceKind(track) === "audio" && shareable(track.url)),
+  } }));
+  if (active.some((item, i) => item.scene.tracks.length !== next.active[i].scene.tracks.length)) {
+    const excluded = next.active.flatMap(item => item.scene.tracks);
+    toast(excluded.some(track => sourceKind(track) === "youtube" || detectSource(track.url) === "YouTube")
+      ? youtubeHint() : excluded.some(track => detectSource(track.url) === "Suno") ? sunoMessage()
+      : t("Use a public HTTPS audio URL without private parameters."), true);
+    if (active.every(item => !item.scene.tracks.length) && !playback.active.length) return;
   }
   if (isPreview) return toast(t("Playback requires an Owlbear Rodeo room."));
-  const state = { ...next, version: 1 as const, revision: playback.revision + 1, updatedAt: Date.now() };
-  const message = { type: "STATE", state } satisfies SyncMessage;
-  if (!validSyncMessage(message)) {
+  const state = { ...next, active: active.filter(item => item.scene.tracks.length), version: 1 as const,
+    revision: Math.max(playback.revision + 1, Date.now()), updatedAt: Date.now() };
+  const message = { type: "MIX", state } satisfies SyncMessage;
+  if (!validSyncMessage({ type: "STATE", state }) || !validSyncMessage({ type: "STATE", state: publicMix(state) })) {
     toast(t("This active mix is too large to synchronize. Stop a scene or shorten its source URLs."), true);
     return;
   }
+  const previous = playback;
   playback = state;
   render();
-  await OBR.broadcast.sendMessage(CHANNEL, message, { destination: "ALL" });
+  if (!await broadcast(CHANNEL, message, { destination: "LOCAL" }) && playback === state) {
+    playback = previous;
+    render();
+    commandFailed();
+    requestState();
+  }
+}
+
+function commandFailed() {
+  lastSnapshot = 0;
+  refreshStatus();
+  toast(t("Command not sent. Check your connection and try again."), true);
 }
 
 async function sendLocal(message: LocalMessage) {
@@ -122,7 +160,10 @@ async function sendLocal(message: LocalMessage) {
     toast(t("This scene is too large to preview. Shorten its source URLs or remove a track."), true);
     return;
   }
-  await OBR.broadcast.sendMessage(LOCAL_CHANNEL, message, { destination: "LOCAL" });
+  if (!await broadcast(LOCAL_CHANNEL, message, { destination: "LOCAL" })) {
+    if (message.type === "UNLOCK") audioEnabled = false;
+    commandFailed();
+  }
 }
 
 function isActive(sceneId: string) { return playback.active.some(item => item.scene.id === sceneId); }
@@ -191,7 +232,9 @@ function queueMasterSync() {
 
 function setMaster(volume: number, muted = master.muted) {
   master = { volume: Math.max(0, Math.min(100, volume)), muted };
-  if (!isPreview) localStorage.setItem(MASTER_KEY, JSON.stringify(master));
+  if (!isPreview) {
+    try { localStorage.setItem(MASTER_KEY, JSON.stringify(master)); } catch { /* Session only. */ }
+  }
   updateMasterControls();
   if (!isPreview) queueMasterSync();
 }
@@ -199,9 +242,10 @@ function setMaster(volume: number, muted = master.muted) {
 async function enableAudio() {
   if (isPreview) return toast(t("Audio requires an Owlbear Rodeo room."));
   audioEnabled = true;
+  issue = undefined;
   await sendLocal({ type: "UNLOCK" });
   render();
-  toast(t("Audio enabled in this browser"));
+  refreshStatus();
 }
 
 type RenderViewState = {
@@ -243,13 +287,14 @@ function render() {
   app.innerHTML = `
     <div class="shell">
       <header class="topbar">
-        <div class="brand"><img src="/icon.svg" alt=""><div><strong>Owlbear Bard</strong><span>${isPreview ? t("Preview · Scenes are temporary") : isGm ? t("Game Master panel") : t("Player audio")}</span></div></div>
+        <div class="brand"><img src="/icon.svg" alt=""><div><strong>Owlbear Bard</strong><span id="connection" role="status">${statusText()}</span></div></div>
         <div class="transport">
 
           ${isGm ? `<button class="icon-btn" id="pause" title="${t("Pause / resume all")}" ${playback.active.length || now ? "" : "disabled"}>${globallyPaused() ? "▶" : pauseIcon}</button><button class="icon-btn danger" id="stop-all" title="${t("Stop all")}"><span class="stop-icon"></span></button>` : ""}
           <button class="unlock ${audioEnabled ? "ok" : ""}" id="unlock">${audioEnabled ? t("✓ Audio enabled") : t("▶ Enable audio")}</button>
         </div>
       </header>
+      ${issue ? `<div role="status" class="health">${t(issueLabels[issue])}</div>` : ""}
       <section class="mixerbar">
         <div class="now-playing ${activeNames.length ? "" : "empty"}"><span class="pulse"></span><strong>${globallyPaused() ? t("Paused:") : t("Now playing:")}</strong><span class="now-playing-value">${activeNames.length ? activeNames.map(esc).join(" · ") : t("Nothing")}</span></div>
         <div class="master-volume"><button class="mute" id="mute" title="${master.muted ? t("Unmute master volume") : t("Mute master volume")}">${master.muted || master.volume === 0 ? "🔇" : "🔊"}</button><input id="master-volume" aria-label="${t("Master volume")}" type="range" min="0" max="100" value="${master.volume}" style="--range-value:${master.volume}%"><span class="volume-value">${master.volume}%</span></div>
@@ -277,7 +322,7 @@ function render() {
     </div>`;
 
   wireCommon();
-  wireTransport(now, command);
+  wireTransport(now, command, room.now);
   if (section === "Settings") {
     byId<HTMLSelectElement>("language").onchange = e => {
       setLanguage((e.target as HTMLSelectElement).value === "ru" ? "ru" : "en");
@@ -322,9 +367,11 @@ function settings() {
 function command(message: Command) {
   if (role !== "GM") return;
   if (isPreview) return toast(t("Playback requires an Owlbear Rodeo room."));
+  if ((message.type === "START" && message.list.tracks.some(track => !shareable(track.url)))
+    || ("song" in message && !shareable(message.song.url))) return toast(t("Use a public HTTPS audio URL without private parameters."), true);
   if (!validMessage(message)) return toast(t("Playlist exceeds the 15 KiB message limit."), true);
   if (!audioEnabled && (message.type === "START" || message.type === "TRIGGER")) void enableAudio();
-  void sendMusic(message, "LOCAL");
+  void sendMusic(message, "LOCAL")?.then(sent => { if (!sent) commandFailed(); });
 }
 
 function wireCollection() {
@@ -541,7 +588,7 @@ function openSceneDialog(existing?: Scene, initial?: Track) {
     byId<HTMLDivElement>("scene-editor").innerHTML = `
       <div class="scene-fields">${emojiField("scene-icon", draft.icon, t("Icon"))}<label>${t("Name")}<input id="scene-name" maxlength="50" value="${esc(draft.name)}"></label><label>${t("Color")}<input id="scene-color" type="color" value="${draft.color}"></label></div>
       <div class="settings-row"><label>${t("Volume")} <b id="scene-volume-value">${draft.volume}%</b><input id="scene-volume-input" type="range" min="0" max="100" value="${draft.volume}" style="--range-value:${draft.volume}%"></label><label>${t("Fade in, sec.")}${numberInput(`id="fade-in" min="0" max="30" step="0.5" value="${draft.fadeIn}"`, t("Fade in"))}</label><label>${t("Fade out, sec.")}${numberInput(`id="fade-out" min="0" max="30" step="0.5" value="${draft.fadeOut}"`, t("Fade out"))}</label></div>
-      <div class="tracks-title"><div><strong>${t("Tracks")}</strong><span>${t("Audio, Dropbox or YouTube")}</span></div><button type="button" id="choose-music" class="secondary">${t("♫ Library")}</button><button type="button" id="add-track" class="secondary">${plusIcon}<span>${t("Add track")}</span></button></div>
+      <div class="tracks-title"><div><strong>${t("Tracks")}</strong><span>${t("Audio files or public HTTPS links")}</span></div><button type="button" id="choose-music" class="secondary">${t("♫ Library")}</button><button type="button" id="add-track" class="secondary">${plusIcon}<span>${t("Add track")}</span></button></div>
       <div class="track-list">${draft.tracks.map((track, index) => trackRow(track, index)).join("")}</div>
       <div class="dialog-actions"><span></span><button value="cancel" class="secondary">${t("Cancel")}</button><button type="button" id="save-scene" class="primary">${t("Save scene")}</button></div>`;
     wireDraft();
@@ -582,8 +629,8 @@ function openSceneDialog(existing?: Scene, initial?: Track) {
       const detect = () => {
         const value = input.value.trim();
         const type = detectSource(value);
-        hint.textContent = !value ? "" : type === "Suno" ? sunoMessage() : t(type);
-        hint.classList.toggle("failed", type === "Suno" || type === "Invalid URL");
+        hint.textContent = !value ? "" : type === "YouTube" ? youtubeHint() : type === "Suno" ? sunoMessage() : t(type);
+        hint.classList.toggle("failed", type === "YouTube" || type === "Suno" || type === "Invalid URL");
         if (uploadedSource(value)) {
           const kind = input.closest(".track-main")!.querySelector<HTMLSelectElement>("select")!;
           kind.value = "audio";
@@ -610,7 +657,7 @@ function openSceneDialog(existing?: Scene, initial?: Track) {
     };
     function chooseMusic(target?: number) {
       syncDraft();
-      const index = target ?? draft.tracks.findIndex(track => !track.url || detectSource(track.url) === "Suno");
+      const index = target ?? draft.tracks.findIndex(track => !track.url || ["YouTube", "Suno"].includes(detectSource(track.url)));
       if (index < 0 && draft.tracks.length >= LIBRARY_LIMITS.tracksPerScene) return toast(t("Track limit reached."), true);
       musicLibrary(t("Use track"), track => {
         if (index < 0) draft.tracks.push(track);
@@ -639,9 +686,15 @@ function openSceneDialog(existing?: Scene, initial?: Track) {
         if (normalized !== track.url) normalizedDropboxLinks += 1;
         track.url = normalized;
       }
-      if (draft.tracks.some(track => !validSourceUrl(track.url))) return toast(t("Use a valid HTTP or HTTPS audio URL"), true);
+      if (draft.tracks.some(track => !validSourceUrl(track.url))) return toast(t("Use a public HTTPS audio URL without private parameters."), true);
       if (draft.tracks.some(track => detectSource(track.url) === "Suno")) return toast(sunoMessage(), true);
-      if (draft.tracks.some(track => (track.kind === "youtube" || detectSource(track.url) === "YouTube") && !youtubeId(track.url))) return toast(t("Use a valid YouTube URL"), true);
+      for (const track of draft.tracks) {
+        const unchanged = existing?.tracks.some(old => old.id === track.id && old.url === track.url);
+        if (unchanged) continue;
+        if (detectSource(track.url) === "YouTube") return toast(youtubeHint(), true);
+        if (track.kind === "youtube") track.kind = "auto";
+        if (!shareable(track.url)) return toast(t("Use a public HTTPS audio URL without private parameters."), true);
+      }
       if (!validScene(draft)) return toast(t("Check the scene fields and track settings"), true);
       const next = existing ? { ...library, scenes: library.scenes.map(scene => scene.id === existing.id ? draft : scene) } : { ...library, scenes: [...library.scenes, draft] };
       if (!validLibrary(next)) return toast(t("Check the library size and total track count."), true);
@@ -656,7 +709,7 @@ function openSceneDialog(existing?: Scene, initial?: Track) {
 
 function trackRow(track: Track, index: number) {
   return `<div class="track-row" data-track-row="${index}">
-    <div class="track-number">${index + 1}</div><div class="track-main"><div class="track-top"><input data-field="name" maxlength="80" value="${esc(track.name)}" placeholder="${t("Name")}"><select data-field="kind"><option value="auto" ${track.kind === "auto" ? "selected" : ""}>${t("Auto")}</option><option value="audio" ${track.kind === "audio" ? "selected" : ""}>${t("Audio file")}</option><option value="youtube" ${track.kind === "youtube" ? "selected" : ""}>YouTube</option></select><button type="button" data-remove-track="${index}">×</button></div><input data-field="url" class="url" maxlength="2048" value="${esc(track.url)}" placeholder="https://…"></div>
+    <div class="track-number">${index + 1}</div><div class="track-main"><div class="track-top"><input data-field="name" maxlength="80" value="${esc(track.name)}" placeholder="${t("Name")}"><select data-field="kind"><option value="auto" ${track.kind === "auto" ? "selected" : ""}>${t("Auto")}</option><option value="audio" ${track.kind === "audio" ? "selected" : ""}>${t("Audio file")}</option>${track.kind === "youtube" ? '<option value="youtube" selected disabled>YouTube</option>' : ""}</select><button type="button" data-remove-track="${index}">×</button></div><input data-field="url" class="url" maxlength="2048" value="${esc(track.url)}" placeholder="https://…"></div>
     <div class="track-options"><label>${t("Volume")} ${numberInput(`data-field="volume" min="0" max="100" value="${track.volume}"`, t("Track volume"))}</label><label class="check"><input data-field="muted" type="checkbox" ${track.muted ? "checked" : ""}> ${t("Mute")}</label><label class="check"><input data-field="loop" type="checkbox" ${track.loop ? "checked" : ""}> ${t("Loop")}</label><label>${t("Delay")} ${numberInput(`data-field="delayMin" min="0" max="3600" value="${track.delayMin}"`, t("Minimum delay"))}—${numberInput(`data-field="delayMax" min="0" max="3600" value="${track.delayMax}"`, t("Maximum delay"))} ${t("sec.")}</label></div>
   </div>`;
 }
@@ -725,31 +778,99 @@ async function importLibrary(file?: File) {
   } catch { toast(t("Could not import this file. Use an Owlbear Bard, Ambient Forge or Djinni library."), true); }
 }
 
+function statusText() {
+  if (isPreview) return t("Preview · Scenes are temporary");
+  if (!navigator.onLine) return t("Offline · waiting for connection");
+  if (!room.leader) return t("Waiting for a GM");
+  if (!lastSnapshot || Date.now() - lastSnapshot > 25000) return t("Synchronizing…");
+  const connection = room.controls ? t("Connected · GM") : room.gm ? t("Another GM controls playback") : t("Connected");
+  const active = !!now || playback.active.length > 0;
+  const state = !audioEnabled ? "Audio off" : !active ? "Ready" : globallyPaused() ? "Paused" : "Playing";
+  return connection + " · " + t(state);
+}
+
+function refreshStatus() {
+  const label = document.getElementById("connection");
+  if (label) label.textContent = statusText();
+}
+
+function requestState() {
+  void broadcast(CHANNEL, { type: "REQUEST_STATE" } satisfies SyncMessage, { destination: "ALL" });
+  void sendMusic({ type: "QUERY" });
+  room.probe();
+}
+
 async function startOwlbear() {
-  [role, library] = await Promise.all([OBR.player.getRole(), loadLibrary(t("My scenes")).then(migrateLibrary)]);
-  const self = await OBR.player.getConnectionId();
+  const waiting = () => { app.textContent = t("Synchronizing…"); };
+  waiting();
+  [, library] = await Promise.all([room.start(waiting), loadLibrary(t("My scenes")).then(migrateLibrary)]);
+  role = room.controls ? "GM" : "PLAYER";
   OBR.broadcast.onMessage(LOCAL_CHANNEL, ({ data, connectionId }) => {
-    if (role !== "GM" || connectionId !== self || !validLocalMessage(data)) return;
+    if (connectionId !== room.self) return;
+    if (isHealth(data)) {
+      const changed = audioEnabled !== data.enabled || issue !== data.issue;
+      audioEnabled = data.enabled;
+      issue = data.issue;
+      if (changed) render();
+      return;
+    }
+    if (!room.controls || !validLocalMessage(data)) return;
     if (data.type === "QUEUE_FILES") queuedFiles = new Set(data.urls);
     if (data.type !== "PREVIEW_DONE" || audition?.id !== data.id) return;
     audition.done(data.failed);
     audition = undefined;
   });
-  await listenMusic(self, role === "GM", event => {
+  listenMusic(room, event => {
     if (event.type !== "NOW" || event.revision <= revision) return;
     revision = event.revision;
-    now = event.current;
+    lastSnapshot = Date.now();
+    const next = event.current;
+    // Ordinary clock updates should not replace focused controls or interrupt a drag.
+    if (now && next && now.instance === next.instance && now.paused === next.paused
+      && now.duration === next.duration && now.seekable === next.seekable && now.failed === next.failed
+      && now.song.volume === next.song.volume && now.index === next.index && now.shuffle === next.shuffle
+      && now.repeat === next.repeat && now.count === next.count) {
+      Object.assign(now, next);
+      refreshStatus();
+      return;
+    }
+    if (now === null && next === null) { refreshStatus(); return; }
+    now = next;
     render();
   });
   selectedFolder = library.folders[0]?.id || "";
-  OBR.broadcast.onMessage(CHANNEL, ({ data }) => {
-    if (!validSyncMessage(data)) return;
-    const message = data;
-    if (message.type === "STATE" && message.state.revision >= playback.revision) { playback = message.state; render(); }
+  OBR.broadcast.onMessage(CHANNEL, ({ data, connectionId }) => {
+    if (room.clock(data, connectionId, null, rev => {
+      if (rev > playback.revision) void broadcast(CHANNEL, { type: "REQUEST_STATE" }, { destination: "REMOTE" });
+    })) return;
+    if (!room.fromLeader(connectionId) || !validSyncMessage(data) || data.type !== "STATE") return;
+    if (data.state.revision <= playback.revision) return;
+    playback = room.controls ? data.state : publicMix(data.state);
+    render();
   });
+  room.changed = () => {
+    role = room.controls ? "GM" : "PLAYER";
+    section = "Scenes";
+    document.querySelectorAll("dialog").forEach(dialog => dialog.close());
+    queuedFiles.clear();
+    audition = undefined;
+    playback = emptyState();
+    now = null;
+    revision = lastSnapshot = 0;
+    render();
+    requestState();
+  };
+  window.addEventListener("offline", refreshStatus);
+  window.addEventListener("online", () => void room.refresh().then(requestState).catch(refreshStatus));
+  window.setInterval(() => {
+    refreshStatus();
+    void room.refresh().catch(refreshStatus);
+    if (!lastSnapshot || Date.now() - lastSnapshot > 25000) requestState();
+    else room.probe();
+  }, 15000);
   render();
   setMaster(master.volume, master.muted);
-  void OBR.broadcast.sendMessage(CHANNEL, { type: "REQUEST_STATE" } satisfies SyncMessage, { destination: "ALL" });
+  requestState();
 }
 
 if (isPreview) {
@@ -761,5 +882,7 @@ if (isPreview) {
   ];
   render();
 } else {
-  OBR.onReady(() => void startOwlbear());
+  OBR.onReady(() => void startOwlbear().catch(() => {
+    app.textContent = t("Connection failed. Reopen Owlbear Bard.");
+  }));
 }

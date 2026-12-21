@@ -1,5 +1,5 @@
 import { clock, t } from "./i18n";
-import { Collection, detectSource, normalizeAudioUrl, playableAudio, Playlist, Song, validSong } from "./model";
+import { Collection, detectSource, normalizeAudioUrl, shareable, Playlist, Song, validSong } from "./model";
 import { Command, NowPlaying, position, validMessage } from "./queue";
 
 export const esc = (value: string) => value.replace(/[&<>"]/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[char]!);
@@ -43,7 +43,7 @@ export function transport(now: NowPlaying, gm: boolean) {
 
 let timer: number | undefined;
 
-export function wireTransport(now: NowPlaying | null, send: (command: Command) => void) {
+export function wireTransport(now: NowPlaying | null, send: (command: Command) => void, time = Date.now) {
   window.clearInterval(timer);
   if (!now) return;
   const root = document.querySelector<HTMLElement>(".deck")!;
@@ -61,7 +61,7 @@ export function wireTransport(now: NowPlaying | null, send: (command: Command) =
   const seek = root.querySelector<HTMLInputElement>(".timeline input")!;
   let dragging = false;
   const tick = () => {
-    const current = dragging ? Number(seek.value) : position(now);
+    const current = dragging ? Number(seek.value) : position(now, time());
     if (!dragging) seek.value = String(current);
     seek.style.setProperty("--range-value", (now.duration ? 100 * current / now.duration : 0) + "%");
     root.querySelector("time")!.textContent = clock(current);
@@ -154,7 +154,7 @@ export function editor(dialog: HTMLDialogElement, effect: boolean, item: Playlis
     const type = detectSource(url);
     if (type === "Suno") return actions.error(t("Suno links cannot play here. If you have permission, download the audio in Suno and upload it via Library."));
     if (type === "YouTube") return actions.error(t("Use an audio file or direct link. YouTube requires a visible player."));
-    if (!playableAudio(url)) return actions.error(t("Use a public audio URL without tokens or signatures."));
+    if (!shareable(url)) return actions.error(t("Use a public HTTPS audio URL without private parameters."));
     const name = (url.split(/[?#]/)[0].split("/").pop() || t("New track")).slice(0, 80);
     add({ name, url });
     external.value = "";

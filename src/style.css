@@ -1449,3 +1449,5 @@ button:disabled { cursor: default; opacity: .5; }
   .list-fields input:not([type=checkbox]), .entry > input { flex-basis: 130px; }
   .entry .level { min-width: 100px; }
 }
+.health { font-size: 12px; line-height: 1.4; color: #ffe0ae; background: #362a32; padding: 7px 20px; }
+#connection { max-width: 255px; overflow-wrap: anywhere; }

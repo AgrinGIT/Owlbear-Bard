@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CHANNEL, LOCAL_CHANNEL, MASTER_KEY, Scene, emptyState } from "./model";
 
 const sdk = vi.hoisted(() => ({
+  party: vi.fn(),
+  player: vi.fn(),
   role: "GM" as "GM" | "PLAYER",
   sendMessage: vi.fn(),
   ready: null as null | (() => Promise<void>),
@@ -11,8 +13,10 @@ const sdk = vi.hoisted(() => ({
 vi.mock("@owlbear-rodeo/sdk", () => ({
   default: {
     onReady: (callback: () => Promise<void>) => { sdk.ready = callback; },
-    player: { getRole: async () => sdk.role, getConnectionId: async () => "local" },
-    party: { getPlayers: async () => [{ role: "GM", connectionId: "host" }], onChange: vi.fn() },
+    player: { getRole: async () => sdk.role, getId: async () => "a", getConnectionId: async () => "local", onChange: sdk.player },
+    party: { getPlayers: async () => [
+      { id: "b", role: "GM", connectionId: "host" }, { id: "c", role: "PLAYER", connectionId: "guest" },
+    ], onChange: sdk.party },
     broadcast: {
       onMessage: (channel: string, callback: (event: { data: unknown; connectionId?: string }) => void) => { sdk.handlers[channel] = callback; },
       sendMessage: sdk.sendMessage,
@@ -43,27 +47,6 @@ class FakeAudio {
   removeAttribute(_name: string) { /* no-op */ }
 }
 
-class FakeYouTubePlayer {
-  static instances: FakeYouTubePlayer[] = [];
-  volume = 100;
-  muted = false;
-  playCalls = 0;
-  readonly onReady: () => void;
-
-  constructor(_host: HTMLElement, options: { events: { onReady: () => void } }) {
-    this.onReady = options.events.onReady;
-    FakeYouTubePlayer.instances.push(this);
-  }
-  playVideo() { this.playCalls += 1; }
-  pauseVideo() { /* no-op */ }
-  stopVideo() { /* no-op */ }
-  destroy() { /* no-op */ }
-  setVolume(value: number) { this.volume = value; }
-  mute() { this.muted = true; }
-  unMute() { this.muted = false; }
-  seekTo(_seconds: number, _allowSeekAhead: boolean) { /* no-op */ }
-}
-
 const scene = (id: string, youtube = false): Scene => ({
   id, folderId: "folder", name: id, icon: "♫", color: "#8b6ff7",
   volume: 100, fadeIn: 0, fadeOut: 2,
@@ -75,11 +58,12 @@ const scene = (id: string, youtube = false): Scene => ({
   }],
 });
 
+const ytPlayer = vi.fn();
 let revision: number;
 function state(scenes: Scene[]) {
   revision += 1;
-  sdk.handlers[CHANNEL]({ data: {
-    type: "STATE",
+  sdk.handlers[CHANNEL]({ connectionId: sdk.role === "GM" ? "local" : "host", data: {
+    type: sdk.role === "GM" ? "MIX" : "STATE",
     state: {
       ...emptyState(), revision, updatedAt: Date.now(),
       active: scenes.map(item => ({ scene: item, startedAt: 1_000 })),
@@ -97,7 +81,8 @@ beforeEach(() => {
   sdk.sendMessage.mockClear();
   sdk.handlers = {};
   FakeAudio.instances = [];
-  FakeYouTubePlayer.instances = [];
+  sdk.party.mockClear();
+  sdk.player.mockClear();
   revision = 0;
   const storage = new Map<string, string>();
   vi.stubGlobal("localStorage", {
@@ -106,7 +91,7 @@ beforeEach(() => {
   });
   vi.stubGlobal("window", globalThis);
   vi.stubGlobal("Audio", FakeAudio);
-  vi.stubGlobal("YT", { Player: FakeYouTubePlayer });
+  vi.stubGlobal("YT", { Player: ytPlayer });
   vi.stubGlobal("document", {
     createElement: () => ({ style: { cssText: "" }, remove: () => undefined }),
     getElementById: () => ({ append: () => undefined }),
@@ -121,6 +106,7 @@ async function startBackground(role: "GM" | "PLAYER" = "GM") {
   const ready = sdk.ready;
   if (!ready) throw new Error("Background did not register onReady");
   await ready();
+  if (role === "GM") { revision = Date.now(); sdk.sendMessage.mockClear(); }
   local({ type: "UNLOCK" });
   await flush();
 }
@@ -166,19 +152,85 @@ describe("background playback", () => {
     expect(Object.keys(sdk.handlers).sort()).toEqual([
       "io.github.agringit.owlbear-bard/local", "io.github.agringit.owlbear-bard/music", "io.github.agringit.owlbear-bard/sync",
     ]);
-    expect(sdk.sendMessage).toHaveBeenCalledWith(CHANNEL, { type: "REQUEST_STATE" }, { destination: "ALL" });
+    // The GM background is authoritative and answers local and remote requests separately.
     state([scene("a")]);
-    sdk.handlers[CHANNEL]({ data: { type: "REQUEST_STATE" } });
+    sdk.handlers[CHANNEL]({ data: { type: "REQUEST_STATE" }, connectionId: "guest" });
     expect(sdk.sendMessage).toHaveBeenLastCalledWith(CHANNEL, {
-      type: "STATE", state: expect.objectContaining({ revision: 1, active: [{ scene: scene("a"), startedAt: 1000 }] }),
-    }, { destination: "ALL" });
+      type: "STATE", state: expect.objectContaining({ revision: 10001, active: [{ scene: expect.objectContaining({ id: "a", folderId: "room" }), startedAt: 1000 }] }),
+    }, { destination: "REMOTE" });
+  });
+
+  it("responds to a listener without revealing private scene IDs, titles or URLs", async () => {
+    await startBackground();
+    const privateScene = scene("private");
+    sdk.handlers[CHANNEL]({ connectionId: "local", data: { type: "MIX", state: {
+      ...emptyState(), revision: 10003, scope: "LOCAL", active: [{ scene: privateScene, startedAt: 5000 }],
+    } } });
+    sdk.handlers[CHANNEL]({ data: { type: "REQUEST_STATE" }, connectionId: "guest" });
+    const sent = sdk.sendMessage.mock.calls.filter(([key]) => key === CHANNEL);
+    expect(sent.some(([, m, o]) => o.destination === "LOCAL" && m.state.active.length)).toBe(true);
+    const remote = sent.filter(([, , o]) => o.destination !== "LOCAL");
+    expect(remote).toHaveLength(2);
+    expect(JSON.stringify(remote)).not.toContain("private");
+    expect(remote[0][1].state).toMatchObject({ scope: "LOCAL", active: [] });
+  });
+
+  it("rejects a player, a second GM, a missing sender and repeated scene revisions", async () => {
+    await startBackground("PLAYER");
+    sdk.party.mock.calls[0][0]([
+      { id: "b", connectionId: "host", role: "GM" }, { id: "c", connectionId: "guest", role: "PLAYER" },
+      { id: "z", connectionId: "second", role: "GM" },
+    ]);
+    const mix = (connectionId?: string) => sdk.handlers[CHANNEL]({ connectionId, data: { type: "STATE",
+      state: { ...emptyState(), revision: 1, active: [{ scene: scene("first"), startedAt: 1000 }] } } });
+    mix("guest"); mix("second"); mix();
+    expect(FakeAudio.instances.length).toBe(1);
+    mix("host");
+    const audio = FakeAudio.instances.at(-1)!;
+    audio.emit("loadedmetadata");
+    sdk.handlers[CHANNEL]({ connectionId: "host", data: { type: "STATE", state: { ...emptyState(), revision: 1 } } });
+    vi.advanceTimersByTime(2500);
+    expect(audio.paused).toBe(false);
+    expect(audio.playCalls).toBe(1);
+  });
+
+  it("uses the paused instant on late join, including non-looped audio and individual pause", async () => {
+    await startBackground("PLAYER");
+    const one = scene("one"), two = scene("two");
+    one.tracks[0].loop = false;
+    sdk.handlers[CHANNEL]({ connectionId: "host", data: { type: "STATE", state: {
+      ...emptyState(), revision: 3, status: "paused", pausedAt: 7000,
+      active: [{ scene: one, startedAt: 1000 }, { scene: two, startedAt: 2000, pausedAt: 4000 }],
+    } } });
+    const [a,b] = FakeAudio.instances.slice(1);
+    a.emit("loadedmetadata"); b.emit("loadedmetadata");
+    expect([a.currentTime, b.currentTime]).toEqual([6, 2]);
+    expect(a.playCalls + b.playCalls).toBe(0);
+  });
+
+  it("clears playback when the GM leaves and requests a fresh state on reconnect", async () => {
+    await startBackground("PLAYER");
+    state([scene("one")]);
+    const audio = FakeAudio.instances.at(-1)!;
+    audio.emit("loadedmetadata");
+    const roster = sdk.party.mock.calls[0][0];
+    roster([]);
+    expect(audio.paused).toBe(true);
+    sdk.sendMessage.mockClear();
+    roster([{ id: "b", role: "GM", connectionId: "new" }]);
+    expect(sdk.sendMessage).toHaveBeenCalledWith(CHANNEL, { type: "REQUEST_STATE" }, { destination: "REMOTE" });
+    const data = { type: "STATE", state: { ...emptyState(), revision: 1, active: [{ scene: scene("two"), startedAt: 500 }] } };
+    sdk.handlers[CHANNEL]({ connectionId: "host", data });
+    expect(FakeAudio.instances.at(-1)).toBe(audio);
+    sdk.handlers[CHANNEL]({ connectionId: "new", data });
+    expect(FakeAudio.instances.at(-1)?.src).toContain("two.mp3");
   });
 
   it("keeps player audio silent in GM mode and ignores older room states", async () => {
     await startBackground("PLAYER");
     const active = [{ scene: scene("a"), startedAt: 1000 }];
     const send = (revision: number, scope: "LOCAL" | "GLOBAL") => sdk.handlers[CHANNEL]({
-      data: { type: "STATE", state: { ...emptyState(), revision, active, scope } },
+      connectionId: "host", data: { type: "STATE", state: { ...emptyState(), revision, active, scope } },
     });
     send(2, "LOCAL");
     send(1, "GLOBAL");
@@ -189,7 +241,7 @@ describe("background playback", () => {
     expect(audio.paused).toBe(false);
     expect(audio.currentTime).toBe(9);
     sdk.sendMessage.mockClear();
-    sdk.handlers[CHANNEL]({ data: { type: "REQUEST_STATE" } });
+    sdk.handlers[CHANNEL]({ data: { type: "REQUEST_STATE" }, connectionId: "guest" });
     expect(sdk.sendMessage).not.toHaveBeenCalled();
   });
 
@@ -218,14 +270,14 @@ describe("background playback", () => {
     const audio = FakeAudio.instances.find(item => item.src.endsWith("/a.mp3"))!;
     audio.emit("loadedmetadata");
     const paused = {
-      ...emptyState(), status: "paused", revision: 2, pausedAt: Date.now(),
+      ...emptyState(), status: "paused", revision: 10002, pausedAt: Date.now(),
       active: [{ scene: mix, startedAt: 1000 }],
     };
-    sdk.handlers[CHANNEL]({ data: { type: "STATE", state: paused } });
+    sdk.handlers[CHANNEL]({ connectionId: "local", data: { type: "MIX", state: paused } });
     expect(audio.paused).toBe(true);
     vi.advanceTimersByTime(3000);
-    sdk.handlers[CHANNEL]({ data: {
-      type: "STATE", state: { ...emptyState(), revision: 3, active: [{ scene: mix, startedAt: 4000 }] },
+    sdk.handlers[CHANNEL]({ connectionId: "local", data: {
+      type: "MIX", state: { ...emptyState(), revision: 10003, active: [{ scene: mix, startedAt: 4000 }] },
     } });
     expect(FakeAudio.instances.filter(item => item.src.endsWith("/a.mp3"))).toEqual([audio]);
     expect(audio.paused).toBe(false);
@@ -267,19 +319,18 @@ describe("background playback", () => {
     expect(second.paused).toBe(false);
   });
 
-  it("does not replay an unaffected YouTube track and hard-mutes it at zero", async () => {
+  it("retains ordinary scene audio but never initializes an offscreen YouTube player", async () => {
     await startBackground();
-    state([scene("a", true), scene("b", true)]);
-    await flush();
-    const [first, second] = FakeYouTubePlayer.instances;
-    first.onReady();
-    second.onReady();
-    state([scene("b", true)]);
-    expect(second.playCalls).toBe(1);
+    state([scene("a", true), scene("b")]);
+    expect(ytPlayer).not.toHaveBeenCalled();
+    expect(FakeAudio.instances.some(a => a.src.includes("youtube"))).toBe(false);
+    const audio = FakeAudio.instances.at(-1)!;
+    expect(audio.src).toContain("b.mp3");
+    audio.emit("loadedmetadata");
     local({ type: "MASTER", volume: 0, muted: false, revision: 1 });
     vi.advanceTimersByTime(200);
-    expect(second.volume).toBe(0);
-    expect(second.muted).toBe(true);
+    expect(audio.volume).toBe(0);
+    expect(audio.muted).toBe(true);
   });
 });
 
@@ -287,7 +338,9 @@ describe("independent soundtrack and effects", () => {
   const channel = "io.github.agringit.owlbear-bard/music";
   const song = { id: "a", name: "Rain", url: "/api/music/" + "a".repeat(64), volume: 50 };
   const list = { id: "l", name: "Mix", tracks: [song, { ...song, id: "b", volume: 100 }], shuffle: false, repeat: "off" };
-  const send = (data: unknown, connectionId = "local") => sdk.handlers[channel]({ data, connectionId });
+  let sequence = 0;
+  const send = (data: object, connectionId = "local") =>
+    sdk.handlers[channel]({ data: { serial: Date.now() * 1000 + ++sequence, ...data }, connectionId });
   const latest = () => sdk.sendMessage.mock.calls.filter(([c, msg]) => c === channel && msg.type === "NOW").at(-1)![1];
   const current = () => FakeAudio.instances.at(-1)!;
 
@@ -352,6 +405,65 @@ describe("independent soundtrack and effects", () => {
     expect(latest().current.shuffle).toBe(true);
   });
 
+  it("relays a live mix, seek, pause, effect and track change to a separate player background", async () => {
+    await startBackground();
+    const gm = { ...sdk.handlers };
+    const mix = scene("forest");
+    state([mix]);
+    const forest = current();
+    forest.emit("loadedmetadata");
+    send({ type: "START", list });
+    const music = current();
+    music.emit("loadedmetadata");
+    music.emit("playing");
+    const sent = () => sdk.sendMessage.mock.calls.filter(([, , options]) => options.destination !== "LOCAL");
+    const scenePacket = structuredClone(sent().find(([, data]) => data.type === "STATE")![1]);
+    const musicPacket = structuredClone(latest());
+
+    vi.resetModules();
+    await startBackground("PLAYER");
+    const relay = (key: string, data: unknown) =>
+      sdk.handlers[key]({ data: structuredClone(data), connectionId: "host" });
+    const control = (data: object) => gm[channel]({ data: { ...data, serial: 20000000 + ++sequence }, connectionId: "local" });
+    vi.advanceTimersByTime(350);
+    relay(CHANNEL, scenePacket);
+    const bed = current();
+    bed.emit("loadedmetadata");
+    relay(channel, musicPacket);
+    const player = current();
+    player.emit("loadedmetadata");
+    player.emit("playing");
+    expect(player.currentTime).toBeCloseTo(0.35);
+    control({ type: "PAUSE" });
+    relay(channel, latest());
+    expect(player.paused).toBe(true);
+    control({ type: "SEEK", value: 23 });
+    relay(channel, latest());
+    expect(player.currentTime).toBe(23);
+    control({ type: "RESUME" });
+    relay(channel, latest());
+    expect(player.paused).toBe(false);
+    control({ type: "TRIGGER", song });
+    relay(channel, sent().find(([, m]) => m.type === "HIT")![1]);
+    const hit = current();
+    expect(hit.paused).toBe(false);
+    expect(player.playCalls).toBe(2);
+    local({ type: "MASTER", volume: 20, muted: false });
+    vi.advanceTimersByTime(500);
+    expect(hit.volume).toBeCloseTo(0.1);
+    expect(player.volume).toBeCloseTo(0.1);
+    expect(music.volume).toBeCloseTo(0.4);
+    control({ type: "NEXT" });
+    relay(channel, latest());
+    const next = current();
+    next.emit("loadedmetadata");
+    expect(next.paused).toBe(false);
+    expect(next).not.toBe(hit);
+    expect(bed.playCalls).toBe(1);
+    expect(forest.playCalls).toBe(1);
+    expect(hit.paused).toBe(false);
+  });
+
   it("overlays one-shots with independent gains, applies master to both and does not replay hits on query", async () => {
     await startBackground();
     send({ type: "START", list });
@@ -396,6 +508,71 @@ describe("independent soundtrack and effects", () => {
     expect(sdk.sendMessage.mock.calls.some(([, m]) => m.type === "NOW" || m.type === "HIT")).toBe(false);
   });
 
+  it("processes a local command once and blocks controls immediately after demotion", async () => {
+    await startBackground();
+    send({ type: "START", list, serial: 42 });
+    send({ type: "NEXT", serial: 43 });
+    const song = current();
+    send({ type: "NEXT", serial: 43 });
+    send({ type: "PREVIOUS", serial: 41 });
+    expect(current()).toBe(song);
+    expect(latest().current.index).toBe(1);
+    sdk.player.mock.calls[0][0]({ role: "PLAYER", id: "a", connectionId: "local" });
+    send({ type: "START", list });
+    expect(current()).toBe(song);
+    expect(song.paused).toBe(true);
+  });
+
+  it("adopts only the current public song when promoted and continues without replaying it", async () => {
+    await startBackground("PLAYER");
+    send({ type: "NOW", revision: 77, current: {
+      song, listId: list.id, title: list.name, index: 1, count: 2, shuffle: false, repeat: "all",
+      privateNote: "do not relay", instance: "play", paused: false, time: 5000, offset: 10, duration: 60, seekable: true, failed: false,
+    } }, "host");
+    const audio = current();
+    audio.emit("loadedmetadata");
+    expect(audio.currentTime).toBe(15);
+    sdk.player.mock.calls[0][0]({ id: "a", role: "GM", connectionId: "local" });
+    expect(latest().current).toMatchObject({ count: 1, index: 0, repeat: "off", offset: 15 });
+    expect(latest().current).not.toHaveProperty("privateNote");
+    expect(audio.playCalls).toBe(1);
+    send({ type: "PAUSE" });
+    expect(audio.paused).toBe(true);
+  });
+
+  it("does not restart an expired song while waiting for the next GM snapshot", async () => {
+    await startBackground("PLAYER");
+    send({ type: "NOW", revision: 1, current: {
+      song, listId: list.id, title: list.name, index: 0, count: 2, shuffle: false, repeat: "off",
+      instance: "past", paused: false, time: Date.now(), offset: 60, duration: 60, seekable: true, failed: false,
+    } }, "host");
+    const audio = current();
+    audio.duration = 60;
+    audio.emit("loadedmetadata");
+    expect(audio.playCalls).toBe(0);
+  });
+
+  it("rejects stale effects and replays and does not restart music on volume or clock updates", async () => {
+    await startBackground("PLAYER");
+    const update = { song, listId: list.id, title: list.name, index: 0, count: 2, shuffle: false, repeat: "off",
+      instance: "music", paused: false, time: Date.now(), offset: 10, duration: 60, seekable: true, failed: false };
+    send({ type: "NOW", revision: 1, current: update }, "host");
+    const audio = current();
+    audio.emit("loadedmetadata");
+    audio.currentTime = 9.4;
+    send({ type: "NOW", revision: 2, current: { ...update, song: { ...song, volume: 20 } } }, "host");
+    expect(audio.currentTime).toBe(9.4);
+    send({ type: "NOW", revision: 3, current: { ...update, seekId: 1, offset: 10.4 } }, "host");
+    expect(audio.currentTime).toBe(10.4);
+    const before = FakeAudio.instances.length;
+    send({ type: "HIT", song, serial: 1000 }, "host");
+    send({ type: "HIT", song, serial: 10000001 }, "guest");
+    send({ type: "HIT", song, serial: 10000001 }, "host");
+    send({ type: "HIT", song, serial: 10000001 }, "host");
+    expect(FakeAudio.instances.length).toBe(before + 1);
+    expect(audio.playCalls).toBe(1);
+  });
+
   it("reserves upcoming files locally during edits and releases them at stop", async () => {
     await startBackground();
     const second = { ...song, url: "/api/music/" + "b".repeat(64), id: "b" };
@@ -415,11 +592,13 @@ describe("independent soundtrack and effects", () => {
     const track = { ...scene("denied").tracks[0], loop: false };
     local({ type: "PREVIEW", scene: { ...scene("audition"), tracks: [track] } });
     const audio = current();
-    vi.spyOn(audio, "play").mockRejectedValueOnce(new Error("NotAllowedError"));
+    vi.spyOn(audio, "play").mockRejectedValueOnce(new DOMException("Gesture required", "NotAllowedError"));
     audio.emit("loadedmetadata");
     await flush();
-    expect(sdk.sendMessage).toHaveBeenLastCalledWith(LOCAL_CHANNEL,
+    expect(sdk.sendMessage).toHaveBeenCalledWith(LOCAL_CHANNEL,
       { type: "PREVIEW_DONE", id: "denied", failed: true }, { destination: "LOCAL" });
+    expect(sdk.sendMessage).toHaveBeenCalledWith(LOCAL_CHANNEL,
+      { type: "HEALTH", enabled: false, issue: "blocked" }, { destination: "LOCAL" });
   });
 
   it("ignores seeks for unseekable streams and does not advance on failure", async () => {

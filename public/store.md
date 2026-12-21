@@ -12,7 +12,7 @@ learn-more: http://localhost:5173/about.html
 
 # Owlbear Bard
 
-Development draft for localhost only. Based on Ambient Forge by Marevo (MIT). Review the YouTube player requirements before release.
+Development draft for localhost only. Based on Ambient Forge by Marevo (MIT). YouTube playback is disabled. Imported links are preserved.
 
 Owlbear Bard is a sound scene mixer for Owlbear Rodeo. Organize music, ambience, voices, and effects into folders, combine multiple tracks in one scene, and keep playback synchronized with your table.
 
@@ -22,11 +22,11 @@ Owlbear Bard is a sound scene mixer for Owlbear Rodeo. Organize music, ambience,
 
 - Layer multiple audio tracks in a single sound scene.
 - Organize scenes into colored folders with custom emoji icons.
-- Play direct MP3, OGG, WAV, and YouTube sources.
+- Play public HTTPS audio links or uploaded MP3, OGG, WAV, and M4A files with browser codec support.
 - Adjust master, scene, and individual track volume.
 - Pause and resume without restarting the scene.
 - Configure looping, randomized repeat delays, fade in, and fade out.
-- Broadcast playback to everyone or limit playback to GMs.
+- Broadcast playback to everyone or keep a scene local to the controlling GM.
 - Let every player set their own local listening volume.
 - Import and export complete Owlbear Bard libraries as `.obard` files.
 - Import Ambient Forge `.aforge` backups and compatible Djinni libraries. Import replaces your library.
@@ -38,7 +38,7 @@ Owlbear Bard is a sound scene mixer for Owlbear Rodeo. Organize music, ambience,
 2. Open the extension and select **Enable audio** once.
 3. Create a folder, then create your first sound scene.
 4. Add one or more audio sources and configure their volume and playback options.
-5. Choose **Everyone** to synchronize the scene with the room, or **Only me** for GM playback. Both modes share scene URLs with the room.
+5. Choose **Everyone** to synchronize the scene with the room, or **Only me** to keep the scene and its URLs on your device. Playlists and effects still play for everyone.
 6. Press the play button on a scene card.
 
 Browsers require a user interaction before allowing reliable audio playback, so each listener should press **Enable audio** after joining the room.

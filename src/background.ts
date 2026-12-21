@@ -1,18 +1,14 @@
+import { alignAudio, broadcast, Room } from "./room";
+import { failed, loading, playing, report, resetHealth } from "./health";
+import { sendMusic } from "./queue";
 import { Deck } from "./deck";
 import OBR from "@owlbear-rodeo/sdk";
 import {
-  CHANNEL, LOCAL_CHANNEL, MASTER_KEY, ActiveScene, PlaybackState, Scene, SyncMessage, Track, detectSource, uploadedSource,
-  emptyState, masterShouldMute, normalizeAudioUrl, sourceKind, validLocalMessage, validSyncMessage, youtubeId,
+  CHANNEL, LOCAL_CHANNEL, MASTER_KEY, ActiveScene, PlaybackState, Scene, SyncMessage, Track, publicMix, shareable,
+  emptyState, masterShouldMute, normalizeAudioUrl, sourceKind, validLocalMessage, validSyncMessage,
 } from "./model";
 
-interface YTPlayer {
-  playVideo(): void; pauseVideo(): void; stopVideo(): void; destroy(): void;
-  setVolume(value: number): void; mute(): void; unMute(): void; seekTo(seconds: number, allowSeekAhead: boolean): void;
-}
-interface YTNamespace {
-  Player: new (element: HTMLElement, options: Record<string, unknown>) => YTPlayer;
-}
-declare global { interface Window { YT?: YTNamespace; onYouTubeIframeAPIReady?: () => void } }
+const room = new Room();
 
 type Runtime = {
   key: string;
@@ -21,10 +17,9 @@ type Runtime = {
   startedAt: number;
   preview: boolean;
   source: string;
-  audio?: HTMLAudioElement;
-  player?: YTPlayer;
-  host?: HTMLDivElement;
+  audio: HTMLAudioElement;
   fade?: number;
+  start?: number;
   retry?: number;
   settle?: number;
   ready: boolean;
@@ -35,28 +30,13 @@ type Runtime = {
   destroyed: boolean;
 };
 
-type PendingRuntime = {
-  token: symbol;
-  key: string;
-  active: ActiveScene;
-  track: Track;
-  preview: boolean;
-  previewRevision: number;
-  source: string;
-};
-
 const runtimes = new Map<string, Runtime>();
 const liveRuntimes = new Set<Runtime>();
-const pendingRuntimes = new Map<string, PendingRuntime>();
-let role: "GM" | "PLAYER" = "PLAYER";
 let current = emptyState();
-let preview: Scene | null = null;
-let previewRevision = 0;
 let master = { volume: 80, muted: false };
 let masterLevel = 0.8;
 let masterFade: number | undefined;
 let lastMasterRevision = 0;
-let ytReady: Promise<void> | null = null;
 let audioUnlocked = false;
 let deck: Deck;
 
@@ -76,22 +56,6 @@ function trackSource(track: Track): string {
   return `${kind}:${url}`;
 }
 
-function ensureYouTube(): Promise<void> {
-  if (window.YT?.Player) return Promise.resolve();
-  if (ytReady) return ytReady;
-  ytReady = new Promise((resolve, reject) => {
-    window.onYouTubeIframeAPIReady = resolve;
-    const script = document.createElement("script");
-    script.src = "https://www.youtube.com/iframe_api";
-    script.onerror = () => {
-      ytReady = null;
-      reject(new Error("YouTube iframe API failed to load"));
-    };
-    document.head.append(script);
-  });
-  return ytReady;
-}
-
 function runtimeVolume(runtime: Runtime): number {
   const value = masterLevel * runtime.scene.volume / 100 * runtime.track.volume / 100 * runtime.gain;
   return Math.max(0, Math.min(1, value));
@@ -101,42 +65,38 @@ function applyVolume(runtime: Runtime) {
   if (runtime.destroyed) return;
   const volume = runtimeVolume(runtime);
   const muted = runtime.track.muted || masterShouldMute(master, masterLevel);
-  if (runtime.audio) {
-    runtime.audio.volume = volume;
-    runtime.audio.muted = muted;
-  }
-  if (runtime.player) {
-    runtime.player.setVolume(volume * 100);
-    if (muted) runtime.player.mute(); else runtime.player.unMute();
-  }
+  runtime.audio.volume = volume;
+  runtime.audio.muted = muted;
 }
 
 function rampMaster(next: typeof master) {
   master = next;
-  localStorage.setItem(MASTER_KEY, JSON.stringify(master));
-  if (masterFade) cancelAnimationFrame(masterFade);
+  try { localStorage.setItem(MASTER_KEY, JSON.stringify(master)); } catch { /* session only */ }
+  if (masterFade) clearInterval(masterFade);
   const from = masterLevel;
   const to = master.muted ? 0 : master.volume / 100;
   const began = performance.now();
-  const step = (now: number) => {
-    const progress = Math.min(1, (now - began) / 140);
+  masterFade = window.setInterval(() => {
+    const progress = Math.min(1, (performance.now() - began) / 140);
     const eased = 1 - (1 - progress) ** 3;
     masterLevel = from + (to - from) * eased;
     deck.setMaster(masterLevel);
     for (const runtime of liveRuntimes) applyVolume(runtime);
-    if (progress < 1) masterFade = requestAnimationFrame(step);
-    else {
+    if (progress >= 1) {
+      clearInterval(masterFade);
       masterFade = undefined;
-      masterLevel = to;
-      for (const runtime of liveRuntimes) applyVolume(runtime);
     }
-  };
-  masterFade = requestAnimationFrame(step);
+  }, 16);
 }
 
-function seekOffset(startedAt: number, duration?: number): number {
-  const elapsed = Math.max(0, (Date.now() - startedAt) / 1000);
-  return duration && Number.isFinite(duration) && duration > 0 ? elapsed % duration : elapsed;
+function alignScene(runtime: Runtime, force: boolean) {
+  const { audio, track } = runtime;
+  if (!runtime.ready || runtime.preview || track.delayMax > 0 || !Number.isFinite(audio.duration) || !audio.duration) return;
+  const active = current.active.find(item => item.scene.id === runtime.scene.id);
+  const at = active?.pausedAt ?? (current.status === "paused" ? current.pausedAt ?? current.updatedAt : room.now());
+  const seconds = Math.max(0, (at - runtime.startedAt) / 1000);
+  const target = track.loop ? seconds % audio.duration : Math.min(seconds, audio.duration);
+  alignAudio(audio, target, force, track.loop);
 }
 
 function shouldPlay(runtime: Runtime): boolean {
@@ -146,7 +106,7 @@ function shouldPlay(runtime: Runtime): boolean {
 function finishAudition(runtime: Runtime, failed: boolean) {
   if (runtime.destroyed || !runtime.preview || runtime.scene.id !== "audition") return;
   stopPreview();
-  void OBR.broadcast.sendMessage(LOCAL_CHANNEL,
+  void broadcast(LOCAL_CHANNEL,
     { type: "PREVIEW_DONE", id: runtime.track.id, failed }, { destination: "LOCAL" });
 }
 
@@ -154,17 +114,24 @@ function syncPlayback(runtime: Runtime) {
   if (runtime.destroyed || !runtime.ready) return;
   const play = shouldPlay(runtime);
   if (runtime.playbackRequested === play) return;
+  clearTimeout(runtime.start);
+  const delay = runtime.startedAt - room.now();
+  if (play && !runtime.preview && delay > 0 && delay < 2000) {
+    runtime.start = window.setTimeout(() => syncPlayback(runtime), delay);
+    return;
+  }
   runtime.playbackRequested = play;
+  alignScene(runtime, true);
   if (play) {
-    if (runtime.audio) void runtime.audio.play().catch(() => {
+    if (!runtime.track.loop && runtime.audio.currentTime >= runtime.audio.duration) return;
+    void runtime.audio.play().catch(error => {
       if (!shouldPlay(runtime)) return;
       runtime.playbackRequested = undefined;
+      failed(runtime.track.url, runtime.audio, error);
       finishAudition(runtime, true);
     });
-    runtime.player?.playVideo();
   } else {
-    runtime.audio?.pause();
-    runtime.player?.pauseVideo();
+    runtime.audio.pause();
   }
 }
 
@@ -176,8 +143,8 @@ function scheduleRandomRepeat(runtime: Runtime) {
   runtime.retry = window.setTimeout(() => {
     runtime.retry = undefined;
     if (!shouldPlay(runtime)) return;
-    if (runtime.audio) { runtime.audio.currentTime = 0; void runtime.audio.play().catch(() => undefined); }
-    if (runtime.player) { runtime.player.seekTo(0, true); runtime.player.playVideo(); }
+    runtime.audio.currentTime = 0;
+    void runtime.audio.play().catch(error => failed(runtime.track.url, runtime.audio, error));
   }, delay);
 }
 
@@ -191,70 +158,25 @@ function createAudio(scene: Scene, track: Track, startedAt: number, key: string,
     gain: 1, paused, retiring: false, destroyed: false,
   };
   audio.addEventListener("loadedmetadata", () => {
+    if (runtime.destroyed) return;
     runtime.ready = true;
-    if (track.loop) audio.currentTime = seekOffset(startedAt, audio.duration);
     applyVolume(runtime);
     syncPlayback(runtime);
   });
+  audio.addEventListener("waiting", () => { if (shouldPlay(runtime)) loading(); });
+  audio.addEventListener("stalled", () => { if (shouldPlay(runtime)) loading(); });
+  audio.addEventListener("playing", () => { if (shouldPlay(runtime)) playing(); });
   audio.addEventListener("ended", () => {
     if (!track.loop) finishAudition(runtime, false);
     else scheduleRandomRepeat(runtime);
   });
   audio.addEventListener("error", () => {
+    if (runtime.destroyed) return;
+    failed(track.url, audio);
     if (previewMode) finishAudition(runtime, true);
-    else console.warn("Owlbear Bard: audio source failed", track.id);
   });
   applyVolume(runtime);
   return runtime;
-}
-
-async function createYouTube(scene: Scene, track: Track, startedAt: number, key: string, previewMode: boolean, paused: boolean): Promise<Runtime | null> {
-  const videoId = youtubeId(track.url);
-  if (!videoId) return null;
-  await ensureYouTube();
-  const host = document.createElement("div");
-  host.style.cssText = "position:fixed;width:1px;height:1px;left:-9999px;top:-9999px";
-  document.getElementById("audio-root")?.append(host);
-  const runtime: Runtime = {
-    key, scene, track, startedAt, preview: previewMode,
-    source: trackSource(track), host, ready: false,
-    gain: 1, paused, retiring: false, destroyed: false,
-  };
-  runtime.player = new window.YT!.Player(host, {
-    videoId,
-    playerVars: { autoplay: 0, controls: 0, disablekb: 1, playsinline: 1 },
-    events: {
-      onReady: () => {
-        runtime.ready = true;
-        runtime.player?.seekTo(seekOffset(startedAt), true);
-        applyVolume(runtime);
-        syncPlayback(runtime);
-      },
-      onStateChange: (event: { data: number }) => {
-        if (event.data !== 0 || runtime.retiring || runtime.destroyed || !liveRuntimes.has(runtime)) return;
-        if (track.loop && track.delayMax === 0 && shouldPlay(runtime)) {
-          runtime.player?.seekTo(0, true);
-          runtime.player?.playVideo();
-        } else scheduleRandomRepeat(runtime);
-      },
-      onError: (event: unknown) => console.warn("Owlbear Bard: YouTube source failed", event, track.id),
-    },
-  });
-  return runtime;
-}
-
-function requestIsCurrent(request: PendingRuntime): boolean {
-  if (pendingRuntimes.get(request.key) !== request) return false;
-  if (request.preview) {
-    return request.previewRevision === previewRevision
-      && preview?.id === request.active.scene.id
-      && preview.tracks.some(track => track.id === request.track.id && trackSource(track) === request.source);
-  }
-  const allowed = current.scope === "GLOBAL" || role === "GM";
-  if (!allowed) return false;
-  const active = current.active.find(item => item.scene.id === request.active.scene.id && item.startedAt === request.active.startedAt);
-  const track = active?.scene.tracks.find(item => item.id === request.track.id);
-  return !!track && trackSource(track) === request.source;
 }
 
 function fade(runtime: Runtime, from: number, to: number, duration: number, done?: () => void) {
@@ -274,13 +196,8 @@ function fade(runtime: Runtime, from: number, to: number, duration: number, done
       runtime.gain = to;
       applyVolume(runtime);
       if (to <= 0) {
-        if (runtime.audio) {
-          runtime.audio.volume = 0;
-          runtime.audio.muted = true;
-        }
-        if (runtime.player) {
-          try { runtime.player.setVolume(0); runtime.player.mute(); } catch { /* player may still be initializing */ }
-        }
+        runtime.audio.volume = 0;
+        runtime.audio.muted = true;
         runtime.settle = window.setTimeout(() => {
           runtime.settle = undefined;
           done?.();
@@ -296,10 +213,10 @@ function destroy(runtime: Runtime) {
   if (runtime.fade) clearInterval(runtime.fade);
   if (runtime.retry) clearTimeout(runtime.retry);
   if (runtime.settle) clearTimeout(runtime.settle);
-  runtime.audio?.pause();
-  runtime.audio?.removeAttribute("src");
-  try { runtime.player?.destroy(); } catch { /* player may not have finished initializing */ }
-  runtime.host?.remove();
+  runtime.audio.pause();
+  runtime.audio.removeAttribute("src");
+  runtime.audio.load();
+  clearTimeout(runtime.start);
   liveRuntimes.delete(runtime);
   if (runtimes.get(runtime.key) === runtime) runtimes.delete(runtime.key);
 }
@@ -326,52 +243,19 @@ function activateRuntime(runtime: Runtime) {
   syncPlayback(runtime);
 }
 
-function ensureRuntime(active: ActiveScene, track: Track, previewMode = false, session = 0) {
-  const key = `${previewMode ? "preview" : active.scene.id}:${track.id}`;
-  if (!track.url.trim() || detectSource(track.url) === "Suno") return;
-  const source = trackSource(track);
-  const pending = pendingRuntimes.get(key);
-  if (pending && pending.active.startedAt === active.startedAt && pending.source === source && pending.previewRevision === session) return;
-  const request: PendingRuntime = {
-    token: Symbol(key), key, active, track, preview: previewMode,
-    previewRevision: session, source,
-  };
-  pendingRuntimes.set(key, request);
-  void (async () => {
-    try {
-      const runtime = sourceKind(track) === "youtube"
-        ? await createYouTube(active.scene, track, active.startedAt, key, previewMode, !previewMode && active.pausedAt !== undefined)
-        : createAudio(active.scene, track, active.startedAt, key, previewMode, !previewMode && active.pausedAt !== undefined);
-      if (!runtime) return;
-      if (!requestIsCurrent(request)) destroy(runtime);
-      else {
-        if (!previewMode) {
-          const latest = current.active.find(item => item.scene.id === active.scene.id);
-          if (latest) {
-            runtime.startedAt = latest.startedAt;
-            runtime.paused = latest.pausedAt !== undefined;
-          }
-        }
-        activateRuntime(runtime);
-      }
-    } catch (error) {
-      console.warn("Owlbear Bard: source initialization failed", error, track.id);
-    } finally {
-      if (pendingRuntimes.get(key) === request) pendingRuntimes.delete(key);
-    }
-  })();
+function ensureRuntime(active: ActiveScene, track: Track, previewMode = false) {
+  if (sourceKind(track) !== "audio" || !shareable(track.url)) return;
+  const key = (previewMode ? "preview" : active.scene.id) + ":" + track.id;
+  activateRuntime(createAudio(active.scene, track, active.startedAt, key, previewMode, active.pausedAt !== undefined));
 }
 
 function reconcile(state: PlaybackState, immediate = false) {
   const resumingGlobalPause = current.status === "paused" && state.status === "playing";
   current = state;
-  const allowed = state.scope === "GLOBAL" || role === "GM";
+  const allowed = state.scope === "GLOBAL" || room.controls;
   const desired = new Map<string, { active: ActiveScene; track: Track; source: string }>();
   if (allowed) for (const active of state.active) for (const track of active.scene.tracks) {
     desired.set(`${active.scene.id}:${track.id}`, { active, track, source: trackSource(track) });
-  }
-  for (const [key] of pendingRuntimes) {
-    if (!key.startsWith("preview:") && !desired.has(key)) pendingRuntimes.delete(key);
   }
   for (const runtime of [...runtimes.values()]) {
     if (!runtime.preview && !desired.has(runtime.key)) removeRuntime(runtime, immediate);
@@ -398,27 +282,23 @@ function reconcile(state: PlaybackState, immediate = false) {
 }
 
 function stopPreview() {
-  preview = null;
-  previewRevision += 1;
-  for (const [key] of pendingRuntimes) if (key.startsWith("preview:")) pendingRuntimes.delete(key);
   for (const runtime of [...runtimes.values()]) if (runtime.preview) removeRuntime(runtime, true);
 }
 
 function previewScene(scene: Scene) {
   stopPreview();
-  preview = scene;
-  const session = previewRevision;
   const active = { scene, startedAt: Date.now() };
-  for (const track of scene.tracks) ensureRuntime(active, track, true, session);
+  for (const track of scene.tracks) ensureRuntime(active, track, true);
 }
 
 function unlock() {
   const silence = new Audio("data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=");
   void silence.play().then(() => silence.pause(), () => undefined);
+  resetHealth();
   audioUnlocked = true;
   deck.unlock();
   for (const runtime of liveRuntimes) {
-    if (runtime.audio?.error && uploadedSource(runtime.track.url) && !runtime.retiring) {
+    if (runtime.audio.error && !runtime.retiring) {
       runtime.ready = false;
       runtime.playbackRequested = undefined;
       runtime.audio.load();
@@ -427,33 +307,101 @@ function unlock() {
   }
 }
 
+function publishMix() {
+  if (!room.controls) return;
+  const local = { type: "STATE", state: current } satisfies SyncMessage;
+  const remote = { type: "STATE", state: publicMix(current) } satisfies SyncMessage;
+  if (validSyncMessage(local)) void broadcast(CHANNEL, local, { destination: "LOCAL" });
+  if (validSyncMessage(remote)) void broadcast(CHANNEL, remote, { destination: "REMOTE" });
+}
+
+function requestMix() {
+  if (room.controls) return publishMix();
+  if (room.leader) void broadcast(CHANNEL, { type: "REQUEST_STATE" }, { destination: "REMOTE" });
+}
+
+function correct(initial = false) {
+  for (const runtime of runtimes.values()) {
+    if (!runtime.preview && shouldPlay(runtime)) alignScene(runtime, initial);
+  }
+  deck.correct(initial);
+}
+
+function changed(previous?: string, offset = 0) {
+  stopPreview();
+  if (room.controls) {
+    // When promoted, keep the last public scene clocks in the new leader's time base.
+    const shift = (time: number) => Math.max(0, time - offset);
+    const active = current.active.map(item => ({ ...item, startedAt: shift(item.startedAt),
+      pausedAt: item.pausedAt === undefined ? undefined : shift(item.pausedAt) }));
+    for (const runtime of runtimes.values()) runtime.startedAt = shift(runtime.startedAt);
+    reconcile({ ...current, revision: Math.max(current.revision + 1, Date.now()), updatedAt: Date.now(), active,
+      pausedAt: current.pausedAt === undefined ? undefined : shift(current.pausedAt) });
+  } else {
+    reconcile(emptyState(), true);
+  }
+  deck.handover(previous, offset);
+  room.probe();
+  requestMix();
+  report();
+}
+
 OBR.onReady(async () => {
   audioUnlocked = false;
   loadMaster();
-  role = await OBR.player.getRole();
-  deck = new Deck(role === "GM", masterLevel);
-  const self = await OBR.player.getConnectionId();
-  await deck.listen(self);
-  OBR.broadcast.onMessage(CHANNEL, ({ data }) => {
-    if (!validSyncMessage(data)) return;
-    const message = data;
-    if (message.type === "STATE" && message.state.revision >= current.revision) reconcile(message.state);
-    if (message.type === "REQUEST_STATE" && role === "GM") {
-      void OBR.broadcast.sendMessage(CHANNEL, { type: "STATE", state: current } satisfies SyncMessage, { destination: "ALL" });
+  await room.start();
+  if (room.controls) current.revision = Date.now();
+  deck = new Deck(room, masterLevel);
+  deck.listen();
+  room.changed = changed;
+  OBR.broadcast.onMessage(CHANNEL, ({ data, connectionId }) => {
+    if (room.clock(data, connectionId, current.revision, (revision, initial) => {
+      if (revision > current.revision) requestMix();
+      correct(initial && Math.abs(room.offset) >= 1500);
+    })) return;
+    if (!validSyncMessage(data) || !room.known(connectionId)) return;
+    if (data.type === "REQUEST_STATE") {
+      if (room.controls) publishMix();
+      if (connectionId === room.self) report();
+      return;
     }
+    if (!room.fromLeader(connectionId) || data.state.revision <= current.revision) return;
+    if (room.controls && data.type === "MIX") {
+      if (!validSyncMessage({ type: "STATE", state: publicMix(data.state) })) return;
+      reconcile(data.state);
+      publishMix();
+    } else if (!room.controls && data.type === "STATE") reconcile(publicMix(data.state));
   });
   OBR.broadcast.onMessage(LOCAL_CHANNEL, ({ data, connectionId }) => {
-    if (connectionId !== self || !validLocalMessage(data)) return;
-    const message = data;
-    if (message.type === "UNLOCK") void unlock();
-    if (role === "GM" && message.type === "PREVIEW") previewScene(message.scene);
-    if (message.type === "STOP_PREVIEW") stopPreview();
-    if (message.type === "MASTER") {
-      if (message.revision === undefined && lastMasterRevision > 0) return;
-      if (message.revision !== undefined && message.revision <= lastMasterRevision) return;
-      if (message.revision !== undefined) lastMasterRevision = message.revision;
-      rampMaster({ volume: message.volume, muted: message.muted });
+    if (connectionId !== room.self || !validLocalMessage(data)) return;
+    if (data.type === "UNLOCK") unlock();
+    if (room.controls && data.type === "PREVIEW") previewScene(data.scene);
+    if (data.type === "STOP_PREVIEW") stopPreview();
+    if (data.type === "MASTER") {
+      if (data.revision === undefined && lastMasterRevision > 0) return;
+      if (data.revision !== undefined && data.revision <= lastMasterRevision) return;
+      if (data.revision !== undefined) lastMasterRevision = data.revision;
+      rampMaster({ volume: data.volume, muted: data.muted });
     }
   });
-  void OBR.broadcast.sendMessage(CHANNEL, { type: "REQUEST_STATE" } satisfies SyncMessage, { destination: "ALL" });
+  const reconnect = async () => {
+    await room.refresh();
+    room.probe();
+    requestMix();
+    if (!room.controls) void sendMusic({ type: "QUERY" });
+    report();
+  };
+  window.addEventListener?.("online", () => void reconnect().catch(() => loading()));
+  window.setInterval(() => {
+    if (room.controls) deck.pulse();
+    else room.probe();
+    correct();
+    void room.refresh().catch(() => loading());
+  }, 10000);
+  room.probe();
+  if (room.controls) { publishMix(); deck.pulse(); }
+  else {
+    requestMix();
+    void sendMusic({ type: "QUERY" });
+  }
 });

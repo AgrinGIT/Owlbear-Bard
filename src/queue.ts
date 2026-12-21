@@ -1,6 +1,7 @@
+import { broadcast, Room } from "./room";
 import OBR from "@owlbear-rodeo/sdk";
 import {
-  EXTENSION_ID, MAX_SYNC_MESSAGE_BYTES, Playlist, Song, syncMessageSize, validPlaylist, validSong,
+  EXTENSION_ID, MAX_SYNC_MESSAGE_BYTES, Playlist, publicSong, Song, shareable, syncMessageSize, validPlaylist, validSong,
 } from "./model";
 
 export const MUSIC_CHANNEL = EXTENSION_ID + "/music";
@@ -26,6 +27,15 @@ export interface NowPlaying {
   duration: number;
   seekable: boolean;
   failed: boolean;
+  seekId?: number;
+}
+
+// Rebuild from the wire schema before relaying a track after a change of GM.
+export function publicNow(now: NowPlaying): NowPlaying {
+  const { song, listId, title, index, count, shuffle, repeat, instance, paused, offset, time,
+    duration, seekable, failed, seekId } = now;
+  return { song: publicSong(song), listId, title, index, count, shuffle, repeat, instance, paused,
+    offset, time, duration, seekable, failed, seekId };
 }
 
 export type Snapshot = { type: "NOW"; revision: number; current: NowPlaying | null };
@@ -35,7 +45,8 @@ type Message = Command | Event | { type: "QUERY" };
 const nonnegative = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= Number.MAX_SAFE_INTEGER;
 
 function validNow(value: NowPlaying) {
-  return !!value && validSong(value.song) && typeof value.instance === "string" && /^[\w-]{1,128}$/.test(value.instance)
+  return !!value && (value.seekId === undefined || (nonnegative(value.seekId) && Number.isSafeInteger(value.seekId)))
+    && validSong(value.song) && shareable(value.song.url) && typeof value.instance === "string" && /^[\w-]{1,128}$/.test(value.instance)
     && validPlaylist({ id: value.listId, name: value.title, shuffle: value.shuffle, repeat: value.repeat, tracks: [] })
     && Number.isInteger(value.count) && value.count > 0 && value.count <= 500
     && Number.isInteger(value.index) && value.index >= 0 && value.index < value.count
@@ -47,9 +58,10 @@ export function validMessage(data: unknown): data is Message {
   if (!data || typeof data !== "object" || syncMessageSize(data) > MAX_SYNC_MESSAGE_BYTES) return false;
   const m = data as Message;
   switch (m.type) {
-    case "START": return validPlaylist(m.list) && m.list.tracks.length > 0;
+    case "START": return validPlaylist(m.list) && m.list.tracks.length > 0 && m.list.tracks.every(song => shareable(song.url))
+      && syncMessageSize({ ...m, serial: Number.MAX_SAFE_INTEGER }) <= MAX_SYNC_MESSAGE_BYTES;
     case "NOW": return nonnegative(m.revision) && Number.isSafeInteger(m.revision) && (m.current === null || validNow(m.current));
-    case "HIT": case "GAIN": case "TRIGGER": case "LEVEL": return validSong(m.song);
+    case "HIT": case "GAIN": case "TRIGGER": case "LEVEL": return validSong(m.song) && shareable(m.song.url);
     case "VOLUME": return nonnegative(m.value) && m.value <= 100;
     case "SEEK": return nonnegative(m.value);
     case "NEXT": case "PREVIOUS": case "STOP": case "HALT": case "PAUSE": case "RESUME":
@@ -71,35 +83,42 @@ export function orderFor(list: Playlist, keepFirst?: number) {
   return order;
 }
 
-export function position(now: NowPlaying) {
-  const elapsed = now.paused || now.failed ? 0 : Math.max(0, (Date.now() - now.time) / 1000);
+export function position(now: NowPlaying, at = Date.now()) {
+  const elapsed = now.paused || now.failed ? 0 : Math.max(0, (at - now.time) / 1000);
   return Math.min(now.duration || Infinity, now.offset + elapsed);
 }
 
+let serial = 0;
 export function sendMusic(message: Message, destination: "ALL" | "LOCAL" = "ALL") {
-  if (validMessage(message)) return OBR.broadcast.sendMessage(MUSIC_CHANNEL, message, { destination });
+  const packet = message.type === "NOW" || message.type === "QUERY" ? message
+    : { ...message, serial: serial = Math.max(serial + 1, Date.now() * 1000) };
+  if (validMessage(packet)) return broadcast(MUSIC_CHANNEL, packet, { destination });
 }
 
-export async function listenMusic(self: string, gm: boolean, receive: (event: Event) => void,
+export function listenMusic(room: Room, receive: (event: Event) => void,
   control?: (command: Command | { type: "QUERY" }) => void) {
-  const gmIds = (players: { role: string; connectionId: string }[]) =>
-    new Set(players.filter(p => p.role === "GM").map(p => p.connectionId));
-  let masters = new Set<string>();
-  if (!gm) {
-    masters = gmIds(await OBR.party.getPlayers());
-    OBR.party.onChange(players => {
-      const next = gmIds(players);
-      const joined = [...next].some(id => !masters.has(id));
-      masters = next;
-      if (joined && control) void sendMusic({ type: "QUERY" });
-    });
-  }
+  let leader = room.leader;
+  let lastCommand = 0, lastEffect = 0;
   OBR.broadcast.onMessage(MUSIC_CHANNEL, ({ data, connectionId }) => {
-    if (!validMessage(data)) return;
-    if (data.type === "QUERY") { if (gm) control?.(data); return; }
-    if (data.type === "NOW" || data.type === "HIT" || data.type === "GAIN" || data.type === "SILENCE") {
-      if (gm ? self === connectionId : masters.has(connectionId)) receive(data);
-    } else if (gm && connectionId === self) control?.(data);
+    if (!validMessage(data) || !room.known(connectionId)) return;
+    if (leader !== room.leader) {
+      leader = room.leader;
+      lastCommand = lastEffect = 0;
+    }
+    if (data.type === "QUERY") { if (room.controls) control?.(data); return; }
+    if (data.type === "NOW") {
+      if (room.fromLeader(connectionId)) receive(data);
+      return;
+    }
+    if (!("serial" in data) || !nonnegative(data.serial) || !Number.isSafeInteger(data.serial)) return;
+    if (data.type === "HIT" || data.type === "GAIN" || data.type === "SILENCE") {
+      if (!room.fromLeader(connectionId) || data.serial <= lastEffect) return;
+      lastEffect = data.serial;
+      if (data.type === "HIT" && Math.abs(room.now() - data.serial / 1000) > 8000) return;
+      receive(data);
+    } else if (room.controls && connectionId === room.self && data.serial > lastCommand) {
+      lastCommand = data.serial;
+      control?.(data);
+    }
   });
-  if (!control || !gm) void sendMusic({ type: "QUERY" });
 }

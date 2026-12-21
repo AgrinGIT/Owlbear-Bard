@@ -2,6 +2,11 @@
 
 ## Owlbear Bard — Unreleased
 
+- Added SDK-based GM selection, sender checks, private scene snapshots and duplicate command filtering.
+- Added clock sampling, late-join and reconnect recovery, bounded drift correction and localized playback diagnostics.
+- Disabled the hidden YouTube player and removed its CSP permissions while preserving imported scene data.
+- Added simulated two-client playback tests and a manual Owlbear Rodeo room checklist.
+- Kept the listener panel usable when browser storage is blocked and added recovery for temporary SDK failures.
 - Added Russian and English panels, automatic initial language selection and a local language preference.
 - Added search, sorting, duration, bulk file management, GM-only audition and room playback from the library.
 - Added reusable v1 playlists and one-shot effects alongside scenes. Older backups open with empty new sections.

@@ -1,12 +1,14 @@
-import OBR from "@owlbear-rodeo/sdk";
-import { LOCAL_CHANNEL, normalizeAudioUrl, Playlist, Song, uploadedSource, validLocalMessage } from "./model";
-import { Command, Event, listenMusic, NowPlaying, orderFor, position, sendMusic } from "./queue";
+import { alignAudio, broadcast, Room } from "./room";
+import { failed, loading, playing } from "./health";
+import { LOCAL_CHANNEL, normalizeAudioUrl, publicSong, Playlist, Song, uploadedSource, validLocalMessage } from "./model";
+import { Command, Event, listenMusic, NowPlaying, orderFor, position, publicNow, sendMusic } from "./queue";
 
 interface Voice {
   audio: HTMLAudioElement;
   song: Song;
   gain: number;
   frame?: number;
+  blocked?: boolean;
 }
 
 export class Deck {
@@ -19,10 +21,12 @@ export class Deck {
   private fading = new Set<Voice>();
   private unlocked = false;
 
-  constructor(private gm: boolean, private master: number) {}
+  constructor(private room: Room, private master: number) {}
 
-  listen(self: string) {
-    return listenMusic(self, this.gm, event => {
+  private get gm() { return this.room.controls; }
+
+  listen() {
+    listenMusic(this.room, event => {
       if (this.gm) return;
       if (event.type === "NOW") {
         if (event.revision <= this.revision) return;
@@ -33,10 +37,44 @@ export class Deck {
         else if (this.voice) {
           this.voice.song = this.now.song;
           this.mix(this.voice);
-          if (old.time !== this.now.time || old.offset !== this.now.offset || old.paused !== this.now.paused || old.failed !== this.now.failed) this.align();
+          const immediate = old.paused !== this.now.paused || old.failed !== this.now.failed || old.seekId !== this.now.seekId;
+          this.align(immediate);
         }
       } else this.effect(event);
     }, command => this.control(command));
+  }
+
+  // An incoming GM can continue the last public track, never the former GM's private list.
+  handover(previous: string | undefined, oldOffset: number) {
+    this.revision = 0;
+    for (const v of this.effects) this.dispose(v);
+    if (this.gm && this.now && previous && !this.list) {
+      const current = this.now;
+      const song = current.song;
+      this.list = { id: current.listId, name: current.title, tracks: [song], shuffle: false, repeat: "off" };
+      this.order = [0];
+      Object.assign(current, { index: 0, count: 1, repeat: "off", shuffle: false,
+        time: current.time - oldOffset });
+      this.protectFiles();
+      this.align(true);
+    } else if (!this.gm) {
+      this.list = undefined;
+      this.order = [];
+      this.now = null;
+      this.replace();
+    }
+    if (this.gm) this.pulse();
+    else if (this.room.leader) void sendMusic({ type: "QUERY" });
+  }
+
+  pulse() {
+    if (!this.gm) return;
+    if (this.now && this.voice && !this.voice.audio.paused && !this.now.failed) this.anchor(this.voice.audio.currentTime);
+    this.publish();
+  }
+
+  correct(initial: boolean) {
+    if (!this.gm && !this.voice?.blocked) this.align(initial);
   }
 
   setMaster(level: number) {
@@ -48,7 +86,7 @@ export class Deck {
 
   unlock() {
     this.unlocked = true;
-    if (this.voice?.audio.error || this.now?.failed) {
+    if (this.voice?.audio.error || this.voice?.blocked || this.now?.failed) {
       if (this.now && this.gm) this.now.failed = false;
       this.replace();
     } else this.align();
@@ -58,12 +96,12 @@ export class Deck {
   private protectFiles() {
     const urls = new Set(this.list?.tracks.map(track => track.url).filter(uploadedSource));
     const message = { type: "QUEUE_FILES", urls: [...urls] };
-    if (validLocalMessage(message)) void OBR.broadcast.sendMessage(LOCAL_CHANNEL, message, { destination: "LOCAL" });
+    if (validLocalMessage(message)) void broadcast(LOCAL_CHANNEL, message, { destination: "LOCAL" });
   }
 
   private publish() {
     this.revision = Math.max(this.revision + 1, Date.now());
-    void sendMusic({ type: "NOW", revision: this.revision, current: this.now });
+    void sendMusic({ type: "NOW", revision: this.revision, current: this.now ? publicNow(this.now) : null });
   }
 
   private control(command: Command | { type: "QUERY" }) {
@@ -73,8 +111,7 @@ export class Deck {
     switch (command.type) {
       case "QUERY":
         this.protectFiles();
-        if (now && audio && !audio.paused) this.anchor(audio.currentTime);
-        return this.publish();
+        return this.pulse();
       case "TRIGGER": case "LEVEL":
         return this.effect({ type: command.type === "TRIGGER" ? "HIT" : "GAIN", song: command.song });
       case "HALT": this.effect({ type: "SILENCE" }); return this.stop();
@@ -105,6 +142,7 @@ export class Deck {
         break;
       case "SEEK":
         if (!now.seekable || command.value > now.duration) return;
+        now.seekId = (now.seekId ?? 0) + 1;
         this.anchor(command.value);
         this.align();
         break;
@@ -193,12 +231,14 @@ export class Deck {
     const v: Voice = { audio, song: now.song, gain: 0 };
     this.voice = v;
     this.mix(v);
+    audio.addEventListener("waiting", () => { if (this.voice === v) loading(); });
+    audio.addEventListener("stalled", () => { if (this.voice === v) loading(); });
     const metadata = () => {
       if (this.voice !== v || !this.gm) return;
       const duration = Number.isFinite(audio.duration) ? audio.duration : 0;
       const seekable = !!duration && audio.seekable.length > 0;
-      if (duration === now.duration && seekable === now.seekable) return;
-      Object.assign(now, { duration, seekable });
+      if (duration === this.now?.duration && seekable === this.now.seekable) return;
+      Object.assign(this.now!, { duration, seekable });
       this.publish();
     };
     audio.addEventListener("loadedmetadata", () => {
@@ -209,43 +249,48 @@ export class Deck {
     for (const name of ["durationchange", "canplay", "progress"]) audio.addEventListener(name, metadata);
     audio.addEventListener("playing", () => {
       if (this.voice !== v) return;
+      playing();
       this.fade(v, 1);
       if (this.gm) { this.anchor(audio.currentTime); this.publish(); }
     });
     audio.addEventListener("timeupdate", () => {
-      if (!this.gm || this.voice !== v || now.paused || audio.paused || audio.duration < 2) return;
+      const now = this.now;
+      if (!now || !this.gm || this.voice !== v || now.paused || audio.paused || audio.duration < 2) return;
       if (audio.duration - audio.currentTime < 0.4 && (now.repeat !== "off" || now.index + 1 < now.count)) this.advance();
     });
     audio.addEventListener("ended", () => {
-      if (this.gm && this.voice === v && !now.paused) this.advance();
+      if (this.gm && this.voice === v && !this.now?.paused) this.advance();
     });
     audio.addEventListener("error", () => this.fail(v));
   }
 
-  private fail(v: Voice) {
-    if (!this.gm || this.voice !== v || this.now?.failed) return;
+  private fail(v: Voice, error?: unknown) {
+    if (this.voice !== v || v.blocked) return;
+    v.blocked = true;
+    failed(v.song.url, v.audio, error);
+    if (!this.gm || this.now?.failed) return;
     this.anchor(v.audio.currentTime);
     this.now!.failed = true;
     this.publish();
   }
 
-  private align() {
+  private align(force = true) {
     const now = this.now;
     const v = this.voice;
-    if (!v || !now || !this.unlocked || !v.audio.readyState) return;
+    if (!v || v.blocked || !now || !this.unlocked || !v.audio.readyState) return;
     const audio = v.audio;
     if (now.paused || now.failed) audio.pause();
-    const offset = position(now);
-    if (Number.isFinite(audio.duration) && Math.abs(audio.currentTime - offset) > 0.05) {
-      try { audio.currentTime = Math.min(audio.duration, offset); } catch { /* live stream */ }
-    }
+    const target = position(now, this.room.now());
+    alignAudio(audio, target, force);
+    // A follower must wait for the next instance instead of replaying an ended track.
+    if (!this.gm && Number.isFinite(audio.duration) && target >= audio.duration) return;
     if (!now.paused && !now.failed && audio.paused) {
-      void audio.play().catch(error => { if (!this.now?.paused && error?.name !== "AbortError") this.fail(v); });
+      void audio.play().catch(error => { if (!this.now?.paused && error?.name !== "AbortError") this.fail(v, error); });
     }
   }
 
   private effect(event: Exclude<Event, { type: "NOW" }>) {
-    if (this.gm) void sendMusic(event);
+    if (this.gm) void sendMusic(event.type === "SILENCE" ? event : { type: event.type, song: publicSong(event.song) });
     if (event.type === "SILENCE") {
       for (const v of this.effects) this.dispose(v);
     } else if (event.type === "GAIN") {
@@ -261,8 +306,12 @@ export class Deck {
       this.effects.add(v);
       this.mix(v);
       audio.addEventListener("ended", done);
-      audio.addEventListener("error", done);
-      void audio.play().catch(done);
+      const fail = (error?: unknown) => {
+        if (this.effects.has(v)) failed(v.song.url, audio, error);
+        done();
+      };
+      audio.addEventListener("error", fail);
+      void audio.play().catch(fail);
     }
   }
 }

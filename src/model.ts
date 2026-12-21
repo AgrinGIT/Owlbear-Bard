@@ -101,7 +101,7 @@ export interface MasterSettings {
   muted: boolean;
 }
 
-export type SyncMessage = { type: "STATE"; state: PlaybackState } | { type: "REQUEST_STATE" };
+export type SyncMessage = { type: "STATE" | "MIX"; state: PlaybackState } | { type: "REQUEST_STATE" };
 export type LocalMessage =
   | { type: "UNLOCK" }
   | { type: "PREVIEW"; scene: Scene }
@@ -142,6 +142,41 @@ export function detectSource(value: string) {
   } catch { return "Invalid URL"; }
 }
 
+// Old libraries may contain URLs that are safe to retain but not to broadcast.
+export function shareable(value: string) {
+  if (uploadedSource(value)) return true;
+  if (!playableAudio(value) || value !== value.trim()) return false;
+  const url = new URL(value);
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (url.protocol !== "https:" || url.hash || !host.includes(".") || host.endsWith(".local")
+    || host.endsWith(".localhost") || host.endsWith(".internal") || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return false;
+  // Keep only public Dropbox download switches. Arbitrary queries and fragments
+  // may contain capabilities even if the parameter names look innocuous.
+  return !url.search || (detectSource(value) === "Dropbox" && /^\?(raw|dl)=[01]$/.test(url.search));
+}
+
+export function publicSong({ id, name, url, volume }: Song): Song {
+  return { id, name, url, volume };
+}
+
+export function publicMix(state: PlaybackState): PlaybackState {
+  const { revision, updatedAt } = state;
+  if (state.scope === "LOCAL") return { ...emptyState(), revision, updatedAt, scope: "LOCAL" };
+  const active: ActiveScene[] = [];
+  for (const { scene, startedAt, pausedAt } of state.active) {
+    const tracks = scene.tracks.filter(track => sourceKind(track) === "audio" && shareable(track.url))
+      .map(track => ({
+        ...publicSong(track), kind: "audio" as const, muted: track.muted, loop: track.loop,
+        delayMin: track.delayMin, delayMax: track.delayMax,
+      }));
+    if (!tracks.length) continue;
+    const { id, name, volume, fadeIn, fadeOut } = scene;
+    active.push({ startedAt, pausedAt, scene: { id, name, volume, fadeIn, fadeOut,
+      folderId: "room", color: "#8b6ff7", icon: "", tracks } });
+  }
+  return { version: 1, revision, updatedAt, scope: "GLOBAL", status: state.status, pausedAt: state.pausedAt, active };
+}
+
 export function sourceKind(track: Track): "audio" | "youtube" {
   if (track.kind !== "auto") return track.kind;
   return detectSource(track.url) === "YouTube" ? "youtube" : "audio";
@@ -177,18 +212,6 @@ export function validSourceUrl(value: unknown): value is string {
       && !url.username
       && !url.password;
   } catch { return false; }
-}
-
-export function youtubeId(url: string): string | null {
-  try {
-    const parsed = new URL(url);
-    const hostname = parsed.hostname.toLowerCase();
-    if (hostname === "youtu.be") return parsed.pathname.slice(1).split("/")[0] || null;
-    if (hostname !== "youtube.com" && !hostname.endsWith(".youtube.com")) return null;
-    if (parsed.pathname.startsWith("/shorts/")) return parsed.pathname.split("/")[2] || null;
-    if (parsed.pathname.startsWith("/embed/")) return parsed.pathname.split("/")[2] || null;
-    return parsed.searchParams.get("v");
-  } catch { return null; }
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -342,7 +365,7 @@ export function validSyncMessage(value: unknown): value is SyncMessage {
   const message = record(value);
   return !!message
     && syncMessageSize(value) <= MAX_SYNC_MESSAGE_BYTES
-    && (message.type === "REQUEST_STATE" || (message.type === "STATE" && validPlaybackState(message.state)));
+    && (message.type === "REQUEST_STATE" || ((message.type === "STATE" || message.type === "MIX") && validPlaybackState(message.state)));
 }
 
 export function validLocalMessage(value: unknown): value is LocalMessage {
