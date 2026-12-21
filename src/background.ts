@@ -143,13 +143,24 @@ function shouldPlay(runtime: Runtime): boolean {
   return audioUnlocked && liveRuntimes.has(runtime) && !runtime.retiring && !runtime.paused && (runtime.preview || current.status === "playing");
 }
 
+function finishAudition(runtime: Runtime, failed: boolean) {
+  if (runtime.destroyed || !runtime.preview || runtime.scene.id !== "audition") return;
+  stopPreview();
+  void OBR.broadcast.sendMessage(LOCAL_CHANNEL,
+    { type: "PREVIEW_DONE", id: runtime.track.id, failed }, { destination: "LOCAL" });
+}
+
 function syncPlayback(runtime: Runtime) {
   if (runtime.destroyed || !runtime.ready) return;
   const play = shouldPlay(runtime);
   if (runtime.playbackRequested === play) return;
   runtime.playbackRequested = play;
   if (play) {
-    if (runtime.audio) void runtime.audio.play().catch(() => undefined);
+    if (runtime.audio) void runtime.audio.play().catch(() => {
+      if (!shouldPlay(runtime)) return;
+      runtime.playbackRequested = undefined;
+      finishAudition(runtime, true);
+    });
     runtime.player?.playVideo();
   } else {
     runtime.audio?.pause();
@@ -185,8 +196,14 @@ function createAudio(scene: Scene, track: Track, startedAt: number, key: string,
     applyVolume(runtime);
     syncPlayback(runtime);
   });
-  audio.addEventListener("ended", () => scheduleRandomRepeat(runtime));
-  audio.addEventListener("error", () => console.warn("Owlbear Bard: audio source failed", track.id));
+  audio.addEventListener("ended", () => {
+    if (!track.loop) finishAudition(runtime, false);
+    else scheduleRandomRepeat(runtime);
+  });
+  audio.addEventListener("error", () => {
+    if (previewMode) finishAudition(runtime, true);
+    else console.warn("Owlbear Bard: audio source failed", track.id);
+  });
   applyVolume(runtime);
   return runtime;
 }
@@ -395,10 +412,9 @@ function previewScene(scene: Scene) {
   for (const track of scene.tracks) ensureRuntime(active, track, true, session);
 }
 
-async function unlock() {
+function unlock() {
   const silence = new Audio("data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=");
-  await silence.play().catch(() => undefined);
-  silence.pause();
+  void silence.play().then(() => silence.pause(), () => undefined);
   audioUnlocked = true;
   deck.unlock();
   for (const runtime of liveRuntimes) {
@@ -416,7 +432,8 @@ OBR.onReady(async () => {
   loadMaster();
   role = await OBR.player.getRole();
   deck = new Deck(role === "GM", masterLevel);
-  await deck.listen();
+  const self = await OBR.player.getConnectionId();
+  await deck.listen(self);
   OBR.broadcast.onMessage(CHANNEL, ({ data }) => {
     if (!validSyncMessage(data)) return;
     const message = data;
@@ -425,8 +442,8 @@ OBR.onReady(async () => {
       void OBR.broadcast.sendMessage(CHANNEL, { type: "STATE", state: current } satisfies SyncMessage, { destination: "ALL" });
     }
   });
-  OBR.broadcast.onMessage(LOCAL_CHANNEL, ({ data }) => {
-    if (!validLocalMessage(data)) return;
+  OBR.broadcast.onMessage(LOCAL_CHANNEL, ({ data, connectionId }) => {
+    if (connectionId !== self || !validLocalMessage(data)) return;
     const message = data;
     if (message.type === "UNLOCK") void unlock();
     if (role === "GM" && message.type === "PREVIEW") previewScene(message.scene);

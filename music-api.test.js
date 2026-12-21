@@ -62,6 +62,18 @@ describe("local music access", () => {
     expect(env.AUDIO.put).not.toHaveBeenCalled();
   });
 
+  it("uses the upload timestamp of legacy objects and preserves it on the first rename", async () => {
+    const id = "a".repeat(64);
+    const old = { ...stored(wav.length), key: "music/" + id, uploaded: new Date(1700000000000),
+      customMetadata: { name: "Old", format: "wav", folder: "" }, body: wav };
+    const { request, env } = fixture([old]);
+    env.AUDIO.get = async () => old;
+    const catalog = await (await request("GET")).json();
+    expect(catalog.items[0].addedAt).toBe(old.uploaded.getTime());
+    expect((await request("PATCH", null, {}, "/api/music/" + id)).status).toBe(200);
+    expect(env.AUDIO.put.mock.calls[0][2].customMetadata.addedAt).toBe(String(old.uploaded.getTime()));
+  });
+
   it("checks both file count and byte quota before storing data", async () => {
     for (const items of [[stored(250 * 1024 ** 2)], Array.from({ length: 100 }, () => stored(1024))]) {
       const { request, env } = fixture(items);

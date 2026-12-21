@@ -17,21 +17,18 @@ import { loadLibrary, saveLibrary } from "./storage";
 import { openMusic } from "./music";
 
 initLanguage();
-function freshLibrary() {
-  const value = migrateLibrary(starterLibrary());
-  value.folders[0].name = t("My scenes");
-  return value;
-}
+let audition: { id: string; done: (failed: boolean) => void } | undefined;
 
 type Section = "Scenes" | "Playlists" | "Effects" | "Settings";
 let section: Section = "Scenes";
 let now: NowPlaying | null = null;
 let revision = 0;
+let queuedFiles = new Set<string>();
 
 const isPreview = new URLSearchParams(location.search).has("preview");
 const app = document.querySelector<HTMLDivElement>("#app")!;
 let role: "GM" | "PLAYER" = "PLAYER";
-let library = freshLibrary();
+let library = migrateLibrary(starterLibrary(t("My scenes")));
 let playback = emptyState();
 let selectedFolder = "";
 let master = { volume: 80, muted: false };
@@ -240,6 +237,7 @@ function render() {
     const folder = library.folders.find(candidate => candidate.id === item.scene.folderId);
     return `${folder?.name || t("Unfiled")} / ${item.scene.name}${item.pausedAt ? t(" (paused)") : ""}`;
   });
+  if (now) activeNames.unshift(now.song.name);
   const isGm = role === "GM";
 
   app.innerHTML = `
@@ -253,9 +251,9 @@ function render() {
         </div>
       </header>
       <section class="mixerbar">
-        <div class="now-playing ${playback.active.length ? "" : "empty"}"><span class="pulse"></span><strong>${playback.status === "paused" ? t("Paused:") : t("Now playing:")}</strong><span class="now-playing-value">${activeNames.length ? activeNames.map(esc).join(" · ") : t("Nothing")}</span></div>
+        <div class="now-playing ${activeNames.length ? "" : "empty"}"><span class="pulse"></span><strong>${globallyPaused() ? t("Paused:") : t("Now playing:")}</strong><span class="now-playing-value">${activeNames.length ? activeNames.map(esc).join(" · ") : t("Nothing")}</span></div>
         <div class="master-volume"><button class="mute" id="mute" title="${master.muted ? t("Unmute master volume") : t("Mute master volume")}">${master.muted || master.volume === 0 ? "🔇" : "🔊"}</button><input id="master-volume" aria-label="${t("Master volume")}" type="range" min="0" max="100" value="${master.volume}" style="--range-value:${master.volume}%"><span class="volume-value">${master.volume}%</span></div>
-        ${isGm ? `<div class="scope" title="${t("Scene audience")}"><button data-scope="GLOBAL" class="${playback.scope === "GLOBAL" ? "active" : ""}">${t("🌐 Everyone")}</button><button data-scope="LOCAL" class="${playback.scope === "LOCAL" ? "active" : ""}">${t("🎧 Only me")}</button></div>` : `<span class="scope-label">${playback.scope === "GLOBAL" ? t("The GM is broadcasting audio") : t("The GM is playing audio locally")}</span>`}
+        ${isGm ? `<div class="scope" title="${t("Scene audience")}"><button data-scope="GLOBAL" class="${playback.scope === "GLOBAL" ? "active" : ""}">${t("🌐 Everyone")}</button><button data-scope="LOCAL" class="${playback.scope === "LOCAL" ? "active" : ""}">${t("🎧 Only me")}</button></div>` : `<span class="scope-label">${playback.scope === "GLOBAL" ? t("The GM is broadcasting scenes") : t("The GM is playing scenes locally")}</span>`}
       </section>
       <nav class="tabs">
         ${(isGm ? ["Scenes","Library","Playlists","Effects","Settings"] : ["Scenes","Library","Settings"]).map(key =>
@@ -292,10 +290,10 @@ function render() {
 
 function playerView() {
   const uploaded = (now && uploadedSource(now.song.url)) || playback.active.some(item => item.scene.tracks.some(track => uploadedSource(track.url)));
-  const help = playback.scope === "LOCAL" ? t("Only game masters can hear this mix.")
-    : uploaded ? t("For uploaded tracks, connect with your listener code in Music, then enable audio.")
+  const help = !now && playback.scope === "LOCAL" ? t("Only game masters can hear this mix.")
+    : uploaded ? t("For uploaded tracks, connect with your listener code in Library, then enable audio.")
     : t("This volume control affects only your browser.");
-  return `<main class="player-view"><div class="player-orb ${playback.status}"><span>♫</span></div><h2>${now ? esc(now.song.name) : playback.active.length ? t("Scenes") + " · " + playback.active.length : t("Waiting for audio")}</h2><p>${help}</p></main>`;
+  return `<main class="player-view"><div class="player-orb ${now ? now.paused ? "paused" : "playing" : playback.status}"><span>♫</span></div><h2>${now ? esc(now.song.name) : playback.active.length ? t("Scenes") + " · " + playback.active.length : t("Waiting for audio")}</h2><p>${help}</p></main>`;
 }
 
 function sceneCard(scene: Scene) {
@@ -497,22 +495,28 @@ function newTrack(): Track {
   return { id: crypto.randomUUID(), name: t("New track"), url: "", kind: "auto", volume: 100, muted: false, loop: true, delayMin: 0, delayMax: 0 };
 }
 
-const sunoMessage = () => t("Suno links cannot play here. If you have permission, download the audio in Suno and upload it via Music.");
+const sunoMessage = () => t("Suno links cannot play here. If you have permission, download the audio in Suno and upload it via Library.");
 
 function musicLibrary(action: string, pick: (track: Track) => void, draft?: { tracks: Song[] }) {
   openMusic({
     action, manager: role === "GM",
     pick: (url, name) => pick({ ...newTrack(), name, url, kind: "audio" }),
-    inUse: url => now?.song.url === url || library.effects.some(song => song.url === url) || [...library.playlists, ...library.scenes, ...playback.active.map(item => item.scene), ...(draft ? [draft] : [])]
+    inUse: url => queuedFiles.has(url) || now?.song.url === url || library.effects.some(song => song.url === url) || [...library.playlists, ...library.scenes, ...playback.active.map(item => item.scene), ...(draft ? [draft] : [])]
       .some(scene => scene.tracks.some(track => track.url === url)),
-    preview: (url, name) => {
-      if (!url) { void sendLocal({ type: "STOP_PREVIEW" }); return; }
-      if (isPreview) return toast(t("Playback requires an Owlbear Rodeo room."));
+    stopPreview: () => {
+      audition = undefined;
+      void sendLocal({ type: "STOP_PREVIEW" });
+    },
+    preview: (url, name, done) => {
+      if (isPreview) { toast(t("Playback requires an Owlbear Rodeo room.")); return false; }
+      const track = { ...newTrack(), url, name, kind: "audio" as const, loop: false };
+      audition = { id: track.id, done };
       if (!audioEnabled) void enableAudio();
       void sendLocal({ type: "PREVIEW", scene: {
         id: "audition", name, icon: "", color: "#9b7cff", folderId: selectedFolder, volume: 100,
-        fadeIn: 0, fadeOut: 0, tracks: [{ ...newTrack(), url, name, kind: "audio", loop: false }],
+        fadeIn: 0, fadeOut: 0, tracks: [track],
       } });
+      return true;
     },
     play: (url, name) => command({ type: "START", list: {
       id: crypto.randomUUID(), name, shuffle: false, repeat: "off",
@@ -537,7 +541,7 @@ function openSceneDialog(existing?: Scene, initial?: Track) {
     byId<HTMLDivElement>("scene-editor").innerHTML = `
       <div class="scene-fields">${emojiField("scene-icon", draft.icon, t("Icon"))}<label>${t("Name")}<input id="scene-name" maxlength="50" value="${esc(draft.name)}"></label><label>${t("Color")}<input id="scene-color" type="color" value="${draft.color}"></label></div>
       <div class="settings-row"><label>${t("Volume")} <b id="scene-volume-value">${draft.volume}%</b><input id="scene-volume-input" type="range" min="0" max="100" value="${draft.volume}" style="--range-value:${draft.volume}%"></label><label>${t("Fade in, sec.")}${numberInput(`id="fade-in" min="0" max="30" step="0.5" value="${draft.fadeIn}"`, t("Fade in"))}</label><label>${t("Fade out, sec.")}${numberInput(`id="fade-out" min="0" max="30" step="0.5" value="${draft.fadeOut}"`, t("Fade out"))}</label></div>
-      <div class="tracks-title"><div><strong>${t("Tracks")}</strong><span>${t("Audio, Dropbox or YouTube")}</span></div><button type="button" id="choose-music" class="secondary">${t("♫ Music")}</button><button type="button" id="add-track" class="secondary">${plusIcon}<span>${t("Add track")}</span></button></div>
+      <div class="tracks-title"><div><strong>${t("Tracks")}</strong><span>${t("Audio, Dropbox or YouTube")}</span></div><button type="button" id="choose-music" class="secondary">${t("♫ Library")}</button><button type="button" id="add-track" class="secondary">${plusIcon}<span>${t("Add track")}</span></button></div>
       <div class="track-list">${draft.tracks.map((track, index) => trackRow(track, index)).join("")}</div>
       <div class="dialog-actions"><span></span><button value="cancel" class="secondary">${t("Cancel")}</button><button type="button" id="save-scene" class="primary">${t("Save scene")}</button></div>`;
     wireDraft();
@@ -686,8 +690,7 @@ function openDeleteAllDialog() {
     <div class="dialog-actions delete-all-actions"><button type="button" id="backup-before-delete" class="secondary">${t("⇩ Export backup")}</button><button value="cancel" class="secondary">${t("Cancel")}</button><button type="button" id="confirm-delete-all" class="danger-confirm">${t("Delete everything")}</button></div>`);
   byId<HTMLButtonElement>("backup-before-delete").onclick = exportLibrary;
   byId<HTMLButtonElement>("confirm-delete-all").onclick = async () => {
-    library = { ...library, ...starterLibrary() };
-    library.folders[0].name = t("My scenes");
+    library = { ...library, ...starterLibrary(t("My scenes")) };
     selectedFolder = library.folders[0].id;
     previewSceneId = null;
     dialog.close();
@@ -713,6 +716,7 @@ async function importLibrary(file?: File) {
     const data = parsed.library;
     const previousSceneIds = new Set(library.scenes.map(scene => scene.id));
     const firstImportedScene = data.scenes.find(scene => !previousSceneIds.has(scene.id));
+    if (now) command({ type: "STOP" });
     library = migrateLibrary(data);
     selectedFolder = firstImportedScene?.folderId || library.scenes[0]?.folderId || library.folders[0]?.id || "";
     await persist();
@@ -722,8 +726,16 @@ async function importLibrary(file?: File) {
 }
 
 async function startOwlbear() {
-  [role, library] = await Promise.all([OBR.player.getRole(), loadLibrary().then(migrateLibrary)]);
-  await listenMusic(role === "GM", event => {
+  [role, library] = await Promise.all([OBR.player.getRole(), loadLibrary(t("My scenes")).then(migrateLibrary)]);
+  const self = await OBR.player.getConnectionId();
+  OBR.broadcast.onMessage(LOCAL_CHANNEL, ({ data, connectionId }) => {
+    if (role !== "GM" || connectionId !== self || !validLocalMessage(data)) return;
+    if (data.type === "QUEUE_FILES") queuedFiles = new Set(data.urls);
+    if (data.type !== "PREVIEW_DONE" || audition?.id !== data.id) return;
+    audition.done(data.failed);
+    audition = undefined;
+  });
+  await listenMusic(self, role === "GM", event => {
     if (event.type !== "NOW" || event.revision <= revision) return;
     revision = event.revision;
     now = event.current;

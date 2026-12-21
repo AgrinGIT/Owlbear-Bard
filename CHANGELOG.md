@@ -2,6 +2,12 @@
 
 ## Owlbear Bard — Unreleased
 
+- Added Russian and English panels, automatic initial language selection and a local language preference.
+- Added search, sorting, duration, bulk file management, GM-only audition and room playback from the library.
+- Added reusable v1 playlists and one-shot effects alongside scenes. Older backups open with empty new sections.
+- Added background sequencing, shuffle, repeat modes, fades, playback position, seek and synchronized per-track controls.
+- Added regression coverage for migration, UI text, queue messages, playback and preserved R2 upload timestamps.
+
 - Added a local Miniflare R2 music library with batch uploads, drag and drop, progress, folders and scene reuse.
 - Added owner and listener access, upload checks, quotas, deduplication and HTTP byte ranges.
 - Added source detection and a message for unsupported Suno links.

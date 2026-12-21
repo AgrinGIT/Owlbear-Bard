@@ -19,7 +19,8 @@ type Song = { addedAt: number; id: string; name: string; folder: string; format:
 type Catalog = { items: Song[]; used: number; limits: { total: number; file: number; count: number } };
 type Options = {
   manager: boolean;
-  preview: (url: string, name: string) => void;
+  preview: (url: string, name: string, done: (failed: boolean) => void) => boolean;
+  stopPreview: () => void;
   play: (url: string, name: string) => void;
   action: string;
   pick: (url: string, name: string) => void;
@@ -91,6 +92,11 @@ export function openMusic(options: Options) {
       </div>
       <div class="bulk"><input type="checkbox" class="all" aria-label="${t("Select all")}"><span class="count"></span>
         <button class="move">${t("Move")}</button><button class="erase">${t("Delete")}</button></div>
+      <div class="music-tools move-fields" hidden>
+        <input list="music-folders" maxlength="40" aria-label="${t("Move to folder")}" placeholder="${t("Unfiled")}">
+        <button class="primary apply-move">${t("Move")}</button>
+        <button class="secondary cancel-move">${t("Cancel")}</button>
+      </div>
       <div class="songs"></div>
     </div>
   </section>`;
@@ -114,6 +120,8 @@ export function openMusic(options: Options) {
   const sort = get<HTMLSelectElement>(".sort");
   const all = get<HTMLInputElement>(".all");
   const move = get<HTMLButtonElement>(".move");
+  const moveFields = get(".move-fields");
+  const targetFolder = get<HTMLInputElement>(".move-fields input");
   const erase = get<HTMLButtonElement>(".erase");
   const selected = new Set<string>();
   let reverse = false;
@@ -123,7 +131,7 @@ export function openMusic(options: Options) {
   const unavailable = new Set<string>();
   const blocked = t("Remove references and stop playback before deleting.");
   const stop = () => {
-    if (audition) options.preview("", "");
+    if (audition) options.stopPreview();
     audition = "";
   };
   dialog.onclose = () => {
@@ -181,6 +189,7 @@ export function openMusic(options: Options) {
     all.checked = count > 0 && count === get(".songs").children.length;
     all.indeterminate = count > 0 && !all.checked;
     move.disabled = erase.disabled = !count;
+    if (!count) moveFields.hidden = true;
     get(".count").textContent = String(count);
   }
 
@@ -200,8 +209,8 @@ export function openMusic(options: Options) {
     const targets = data.items.filter(song => selected.has(song.id));
     if (remove && targets.some(used)) { status.textContent = blocked; return; }
     if (remove && !confirm(bi("Delete selected files?", "Удалить выбранные файлы?") + " (" + targets.length + ")")) return;
-    const folder = remove ? "" : prompt(t("Move to folder"), destination.value);
-    if (folder === null) return;
+    const folder = targetFolder.value.trim();
+    moveFields.hidden = true;
     void run(async () => {
       for (const song of targets) {
         if (remove && used(song)) throw new Error(blocked);
@@ -210,7 +219,21 @@ export function openMusic(options: Options) {
       }
     });
   }
-  move.onclick = () => batch(false);
+  move.onclick = () => {
+    moveFields.hidden = false;
+    targetFolder.value = destination.value;
+    targetFolder.select();
+    targetFolder.focus();
+  };
+  get(".cancel-move").onclick = () => { moveFields.hidden = true; move.focus(); };
+  get(".apply-move").onclick = () => batch(false);
+  targetFolder.onkeydown = event => {
+    if (event.key === "Enter") batch(false);
+    if (event.key === "Escape") {
+      event.preventDefault();
+      get(".cancel-move").click();
+    }
+  };
   erase.onclick = () => batch(true);
 
   dialog.oncancel = event => { if (busy) event.preventDefault(); };
@@ -238,7 +261,15 @@ export function openMusic(options: Options) {
       if (audition === song.id) { preview.textContent = "■"; preview.title = t("Stop preview"); }
       preview.onclick = () => {
         if (audition === song.id) stop();
-        else { audition = song.id; options.preview(url, song.name); }
+        else {
+          const started = options.preview(url, song.name, failed => {
+            audition = "";
+            if (failed) status.textContent = t("Enable audio and check the source.");
+            render();
+          });
+          if (!started) return;
+          audition = song.id;
+        }
         render();
       };
       row.querySelector<HTMLButtonElement>(".play")!.onclick = () => {
@@ -258,7 +289,7 @@ export function openMusic(options: Options) {
       name.after(detail);
       const pick = row.querySelector<HTMLButtonElement>(".pick")!;
       pick.textContent = options.action;
-      pick.onclick = () => { dialog.close(); options.pick(url, song.name); };
+      pick.onclick = () => { stop(); dialog.close(); options.pick(url, song.name); };
       row.querySelector<HTMLButtonElement>(".save")!.onclick = () => {
         if (!name.value.trim()) { status.textContent = t("Enter a track name."); return; }
         void run(() => api("music/" + song.id, "PATCH", fields(name.value, folder.value)));

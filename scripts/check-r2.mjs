@@ -36,9 +36,14 @@ for (const file of samples) {
     await api(401, path);
     await api(403, path, listener, "DELETE");
     if (!result.duplicate) {
+      const before = await (await api(200, "music", owner)).json();
+      const addedAt = before.items.find(item => item.id === result.id)?.addedAt;
+      assert.ok(Number.isSafeInteger(addedAt) && addedAt > 0);
       await api(200, path, owner, "PATCH", { "X-Name": "Updated", "X-Folder": encodeURIComponent("Музыка") });
       const { items } = await (await api(200, "music", owner)).json();
-      assert.equal(items.find(item => item.id === result.id)?.folder, "Музыка");
+      const saved = items.find(item => item.id === result.id);
+      assert.equal(saved?.folder, "Музыка");
+      assert.equal(saved?.addedAt, addedAt);
     }
     const head = await api(200, path, listener, "HEAD");
     assert.equal(Number(head.headers.get("content-length")), bytes.length);

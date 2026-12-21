@@ -1,5 +1,5 @@
 import { clock, t } from "./i18n";
-import { Collection, detectSource, normalizeAudioUrl, Playlist, Song, validSong } from "./model";
+import { Collection, detectSource, normalizeAudioUrl, playableAudio, Playlist, Song, validSong } from "./model";
 import { Command, NowPlaying, position, validMessage } from "./queue";
 
 export const esc = (value: string) => value.replace(/[&<>"]/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[char]!);
@@ -141,7 +141,7 @@ export function editor(dialog: HTMLDialogElement, effect: boolean, item: Playlis
     });
   }
 
-  function add({ url, name }: Song) {
+  function add({ url, name }: Pick<Song, "name" | "url">) {
     const song = { id: crypto.randomUUID(), name, url, volume: 100 };
     if (effect) {
       draft.tracks = [song];
@@ -152,11 +152,11 @@ export function editor(dialog: HTMLDialogElement, effect: boolean, item: Playlis
   function addLink() {
     const url = normalizeAudioUrl(external.value);
     const type = detectSource(url);
-    if (type === "Suno") return actions.error(t("Suno links cannot play here. If you have permission, download the audio in Suno and upload it via Music."));
+    if (type === "Suno") return actions.error(t("Suno links cannot play here. If you have permission, download the audio in Suno and upload it via Library."));
     if (type === "YouTube") return actions.error(t("Use an audio file or direct link. YouTube requires a visible player."));
-    if (type === "Invalid URL") return actions.error(t("Use a valid HTTP or HTTPS audio URL"));
+    if (!playableAudio(url)) return actions.error(t("Use a public audio URL without tokens or signatures."));
     const name = (url.split(/[?#]/)[0].split("/").pop() || t("New track")).slice(0, 80);
-    add({ name, url, id: "", volume: 100 });
+    add({ name, url });
     external.value = "";
   }
   get("#browse").onclick = () => actions.pick(draft, add);

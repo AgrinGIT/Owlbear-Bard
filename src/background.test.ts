@@ -86,7 +86,7 @@ function state(scenes: Scene[]) {
     },
   } });
 }
-function local(data: unknown) { sdk.handlers[LOCAL_CHANNEL]({ data }); }
+function local(data: unknown) { sdk.handlers[LOCAL_CHANNEL]({ data, connectionId: "local" }); }
 async function flush() { await Promise.resolve(); await Promise.resolve(); }
 
 beforeEach(() => {
@@ -372,6 +372,69 @@ describe("independent soundtrack and effects", () => {
     expect(sdk.sendMessage.mock.calls.filter(([, m]) => m.type === "HIT")).toHaveLength(1);
     expect(a.playCalls).toBe(1);
     expect(a.paused).toBe(false);
+  });
+
+  it("confines audition to the GM connection and ignores completion of a replaced preview", async () => {
+    await startBackground();
+    const audition = (id: string) => ({ type: "PREVIEW", scene: {
+      ...scene("audition"), tracks: [{ ...scene(id).tracks[0], loop: false }],
+    } });
+    sdk.handlers[LOCAL_CHANNEL]({ data: audition("foreign"), connectionId: "other" });
+    expect(FakeAudio.instances).toHaveLength(1);
+    local(audition("first"));
+    const first = current();
+    first.emit("loadedmetadata");
+    local(audition("second"));
+    const second = current();
+    second.emit("loadedmetadata");
+    first.emit("ended");
+    expect(second.paused).toBe(false);
+    second.emit("ended");
+    expect(second.paused).toBe(true);
+    expect(sdk.sendMessage).toHaveBeenLastCalledWith(LOCAL_CHANNEL,
+      { type: "PREVIEW_DONE", id: "second", failed: false }, { destination: "LOCAL" });
+    expect(sdk.sendMessage.mock.calls.some(([, m]) => m.type === "NOW" || m.type === "HIT")).toBe(false);
+  });
+
+  it("reserves upcoming files locally during edits and releases them at stop", async () => {
+    await startBackground();
+    const second = { ...song, url: "/api/music/" + "b".repeat(64), id: "b" };
+    send({ type: "START", list: { ...list, tracks: [song, second] } });
+    send({ type: "QUERY" });
+    expect(sdk.sendMessage).toHaveBeenCalledWith(LOCAL_CHANNEL,
+      { type: "QUEUE_FILES", urls: [song.url, second.url] }, { destination: "LOCAL" });
+    const room = sdk.sendMessage.mock.calls.filter(([, , options]) => options.destination === "ALL");
+    expect(JSON.stringify(room)).not.toContain(second.url);
+    send({ type: "STOP" });
+    expect(sdk.sendMessage).toHaveBeenCalledWith(LOCAL_CHANNEL,
+      { type: "QUEUE_FILES", urls: [] }, { destination: "LOCAL" });
+  });
+
+  it("clears the audition when the browser denies playback", async () => {
+    await startBackground();
+    const track = { ...scene("denied").tracks[0], loop: false };
+    local({ type: "PREVIEW", scene: { ...scene("audition"), tracks: [track] } });
+    const audio = current();
+    vi.spyOn(audio, "play").mockRejectedValueOnce(new Error("NotAllowedError"));
+    audio.emit("loadedmetadata");
+    await flush();
+    expect(sdk.sendMessage).toHaveBeenLastCalledWith(LOCAL_CHANNEL,
+      { type: "PREVIEW_DONE", id: "denied", failed: true }, { destination: "LOCAL" });
+  });
+
+  it("ignores seeks for unseekable streams and does not advance on failure", async () => {
+    await startBackground();
+    send({ type: "START", list });
+    const stream = current();
+    stream.seekable.length = 0;
+    stream.emit("loadedmetadata");
+    send({ type: "SEEK", value: 10 });
+    expect(stream.currentTime).toBe(0);
+    stream.emit("error");
+    expect(latest().current.failed).toBe(true);
+    expect(latest().current.index).toBe(0);
+    send({ type: "NEXT" });
+    expect(latest().current.failed).toBe(false);
   });
 
   it("rejects remote commands, non-GM events, player preview and stale state, joins at the current position", async () => {

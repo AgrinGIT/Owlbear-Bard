@@ -1,4 +1,5 @@
-import { normalizeAudioUrl, Playlist, Song } from "./model";
+import OBR from "@owlbear-rodeo/sdk";
+import { LOCAL_CHANNEL, normalizeAudioUrl, Playlist, Song, uploadedSource, validLocalMessage } from "./model";
 import { Command, Event, listenMusic, NowPlaying, orderFor, position, sendMusic } from "./queue";
 
 interface Voice {
@@ -20,8 +21,8 @@ export class Deck {
 
   constructor(private gm: boolean, private master: number) {}
 
-  listen() {
-    return listenMusic(this.gm, event => {
+  listen(self: string) {
+    return listenMusic(self, this.gm, event => {
       if (this.gm) return;
       if (event.type === "NOW") {
         if (event.revision <= this.revision) return;
@@ -53,6 +54,13 @@ export class Deck {
     } else this.align();
   }
 
+  // The saved playlist can change while the background still owns the original queue.
+  private protectFiles() {
+    const urls = new Set(this.list?.tracks.map(track => track.url).filter(uploadedSource));
+    const message = { type: "QUEUE_FILES", urls: [...urls] };
+    if (validLocalMessage(message)) void OBR.broadcast.sendMessage(LOCAL_CHANNEL, message, { destination: "LOCAL" });
+  }
+
   private publish() {
     this.revision = Math.max(this.revision + 1, Date.now());
     void sendMusic({ type: "NOW", revision: this.revision, current: this.now });
@@ -64,6 +72,7 @@ export class Deck {
     const audio = this.voice?.audio;
     switch (command.type) {
       case "QUERY":
+        this.protectFiles();
         if (now && audio && !audio.paused) this.anchor(audio.currentTime);
         return this.publish();
       case "TRIGGER": case "LEVEL":
@@ -72,6 +81,7 @@ export class Deck {
       case "STOP": return this.stop();
       case "START":
         this.list = structuredClone(command.list);
+        this.protectFiles();
         this.order = orderFor(this.list);
         return this.select(0);
     }
@@ -114,6 +124,7 @@ export class Deck {
 
   private stop() {
     this.list = undefined;
+    this.protectFiles();
     this.now = null;
     this.replace();
     this.publish();
@@ -145,7 +156,7 @@ export class Deck {
   }
 
   private dispose(v: Voice) {
-    if (v.frame !== undefined) cancelAnimationFrame(v.frame);
+    if (v.frame !== undefined) clearInterval(v.frame);
     this.effects.delete(v);
     this.fading.delete(v);
     v.audio.pause();
@@ -154,17 +165,19 @@ export class Deck {
   }
 
   private fade(v: Voice, target: 0 | 1) {
-    if (v.frame !== undefined) cancelAnimationFrame(v.frame);
-    const start = performance.now();
+    if (v.frame !== undefined) clearInterval(v.frame);
+    const start = Date.now();
     const from = v.gain;
-    const step = (time: number) => {
-      const fraction = Math.min(1, Math.max(0, time - start) / 400);
+    // Background iframes may not receive animation frames.
+    v.frame = window.setInterval(() => {
+      const fraction = Math.min(1, Math.max(0, Date.now() - start) / 400);
       v.gain = from + (target - from) * fraction;
       this.mix(v);
-      if (fraction < 1) v.frame = requestAnimationFrame(step);
-      else if (!target) this.dispose(v);
-    };
-    v.frame = requestAnimationFrame(step);
+      if (fraction < 1) return;
+      clearInterval(v.frame);
+      v.frame = undefined;
+      if (!target) this.dispose(v);
+    }, 20);
   }
 
   private replace() {
@@ -210,7 +223,7 @@ export class Deck {
   }
 
   private fail(v: Voice) {
-    if (!this.gm || this.voice !== v) return;
+    if (!this.gm || this.voice !== v || this.now?.failed) return;
     this.anchor(v.audio.currentTime);
     this.now!.failed = true;
     this.publish();
@@ -227,7 +240,7 @@ export class Deck {
       try { audio.currentTime = Math.min(audio.duration, offset); } catch { /* live stream */ }
     }
     if (!now.paused && !now.failed && audio.paused) {
-      void audio.play().catch(() => { if (!this.now?.paused) this.fail(v); });
+      void audio.play().catch(error => { if (!this.now?.paused && error?.name !== "AbortError") this.fail(v); });
     }
   }
 

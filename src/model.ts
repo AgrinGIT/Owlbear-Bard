@@ -106,6 +106,8 @@ export type LocalMessage =
   | { type: "UNLOCK" }
   | { type: "PREVIEW"; scene: Scene }
   | { type: "STOP_PREVIEW" }
+  | { type: "QUEUE_FILES"; urls: string[] }
+  | { type: "PREVIEW_DONE"; id: string; failed: boolean }
   | { type: "MASTER"; volume: number; muted: boolean; revision?: number };
 
 export const emptyState = (): PlaybackState => ({
@@ -117,11 +119,11 @@ export const emptyState = (): PlaybackState => ({
   active: [],
 });
 
-export const starterLibrary = (): Library => {
+export const starterLibrary = (name = "My scenes"): Library => {
   const folderId = crypto.randomUUID();
   return {
     version: 1,
-    folders: [{ id: folderId, name: "My scenes", color: "#8b6ff7" }],
+    folders: [{ id: folderId, name, color: "#8b6ff7" }],
     scenes: [],
   };
 };
@@ -251,7 +253,17 @@ export function validScene(value: unknown): value is Scene {
 export function validSong(value: unknown): value is Song {
   const song = record(value);
   return !!song && validId(song.id) && validName(song.name) && numberInRange(song.volume, 0, 100)
-    && typeof song.url === "string" && ["Uploaded audio", "Direct audio", "Dropbox"].includes(detectSource(song.url));
+    && typeof song.url === "string" && playableAudio(song.url);
+}
+
+export function playableAudio(value: string) {
+  if (uploadedSource(value)) return true;
+  if (!["Direct audio", "Dropbox"].includes(detectSource(value))) return false;
+  const url = new URL(value);
+  for (const key of url.searchParams.keys()) {
+    if (/^(?:x-amz-.+|x-goog-.+|sig|signature|token|access_token|key-pair-id)$/i.test(key)) return false;
+  }
+  return true;
 }
 
 function uniqueItems<T extends { id: string }>(value: unknown, valid: (item: unknown) => item is T): value is T[] {
@@ -337,6 +349,8 @@ export function validLocalMessage(value: unknown): value is LocalMessage {
   const message = record(value);
   if (!message || typeof message.type !== "string" || syncMessageSize(value) > MAX_SYNC_MESSAGE_BYTES) return false;
   if (message.type === "UNLOCK" || message.type === "STOP_PREVIEW") return true;
+  if (message.type === "QUEUE_FILES") return Array.isArray(message.urls) && message.urls.every(url => typeof url === "string" && uploadedSource(url));
+  if (message.type === "PREVIEW_DONE") return validId(message.id) && typeof message.failed === "boolean";
   if (message.type === "PREVIEW") return validScene(message.scene);
   return message.type === "MASTER"
     && numberInRange(message.volume, 0, 100)

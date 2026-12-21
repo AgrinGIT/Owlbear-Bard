@@ -12,7 +12,7 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
-export async function loadLibrary(): Promise<Library> {
+export async function loadLibrary(initialFolder?: string): Promise<Library> {
   try {
     const db = await openDb();
     const value = await new Promise<unknown>((resolve, reject) => {
@@ -21,13 +21,13 @@ export async function loadLibrary(): Promise<Library> {
       request.onerror = () => reject(request.error);
     });
     db.close();
-    return validLibrary(value) ? value : starterLibrary();
+    return validLibrary(value) ? value : starterLibrary(initialFolder);
   } catch {
     const fallback = localStorage.getItem(LIBRARY_KEY);
     if (fallback) {
       try { const value: unknown = JSON.parse(fallback); if (validLibrary(value)) return value; } catch { /* ignored */ }
     }
-    return starterLibrary();
+    return starterLibrary(initialFolder);
   }
 }
 

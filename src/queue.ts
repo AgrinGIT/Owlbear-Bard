@@ -80,15 +80,19 @@ export function sendMusic(message: Message, destination: "ALL" | "LOCAL" = "ALL"
   if (validMessage(message)) return OBR.broadcast.sendMessage(MUSIC_CHANNEL, message, { destination });
 }
 
-export async function listenMusic(gm: boolean, receive: (event: Event) => void,
+export async function listenMusic(self: string, gm: boolean, receive: (event: Event) => void,
   control?: (command: Command | { type: "QUERY" }) => void) {
-  const self = await OBR.player.getConnectionId();
   const gmIds = (players: { role: string; connectionId: string }[]) =>
     new Set(players.filter(p => p.role === "GM").map(p => p.connectionId));
   let masters = new Set<string>();
   if (!gm) {
     masters = gmIds(await OBR.party.getPlayers());
-    OBR.party.onChange(players => { masters = gmIds(players); });
+    OBR.party.onChange(players => {
+      const next = gmIds(players);
+      const joined = [...next].some(id => !masters.has(id));
+      masters = next;
+      if (joined && control) void sendMusic({ type: "QUERY" });
+    });
   }
   OBR.broadcast.onMessage(MUSIC_CHANNEL, ({ data, connectionId }) => {
     if (!validMessage(data)) return;
