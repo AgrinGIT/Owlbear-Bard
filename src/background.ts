@@ -1,3 +1,4 @@
+import { Deck } from "./deck";
 import OBR from "@owlbear-rodeo/sdk";
 import {
   CHANNEL, LOCAL_CHANNEL, MASTER_KEY, ActiveScene, PlaybackState, Scene, SyncMessage, Track, detectSource, uploadedSource,
@@ -57,6 +58,7 @@ let masterFade: number | undefined;
 let lastMasterRevision = 0;
 let ytReady: Promise<void> | null = null;
 let audioUnlocked = false;
+let deck: Deck;
 
 function loadMaster() {
   try {
@@ -120,6 +122,7 @@ function rampMaster(next: typeof master) {
     const progress = Math.min(1, (now - began) / 140);
     const eased = 1 - (1 - progress) ** 3;
     masterLevel = from + (to - from) * eased;
+    deck.setMaster(masterLevel);
     for (const runtime of liveRuntimes) applyVolume(runtime);
     if (progress < 1) masterFade = requestAnimationFrame(step);
     else {
@@ -397,6 +400,7 @@ async function unlock() {
   await silence.play().catch(() => undefined);
   silence.pause();
   audioUnlocked = true;
+  deck.unlock();
   for (const runtime of liveRuntimes) {
     if (runtime.audio?.error && uploadedSource(runtime.track.url) && !runtime.retiring) {
       runtime.ready = false;
@@ -411,6 +415,8 @@ OBR.onReady(async () => {
   audioUnlocked = false;
   loadMaster();
   role = await OBR.player.getRole();
+  deck = new Deck(role === "GM", masterLevel);
+  await deck.listen();
   OBR.broadcast.onMessage(CHANNEL, ({ data }) => {
     if (!validSyncMessage(data)) return;
     const message = data;
@@ -423,7 +429,7 @@ OBR.onReady(async () => {
     if (!validLocalMessage(data)) return;
     const message = data;
     if (message.type === "UNLOCK") void unlock();
-    if (message.type === "PREVIEW") previewScene(message.scene);
+    if (role === "GM" && message.type === "PREVIEW") previewScene(message.scene);
     if (message.type === "STOP_PREVIEW") stopPreview();
     if (message.type === "MASTER") {
       if (message.revision === undefined && lastMasterRevision > 0) return;

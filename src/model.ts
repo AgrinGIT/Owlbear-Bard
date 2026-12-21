@@ -51,7 +51,30 @@ export interface Folder {
   icon?: string;
 }
 
+export interface Song {
+  id: string;
+  name: string;
+  url: string;
+  volume: number;
+}
+
+export interface Playlist {
+  id: string;
+  name: string;
+  tracks: Song[];
+  shuffle: boolean;
+  repeat: "off" | "one" | "all";
+}
+
+export type Collection = Required<Library>;
+
+export function migrateLibrary(library: Library): Collection {
+  return { ...library, playlists: library.playlists ?? [], effects: library.effects ?? [] };
+}
+
 export interface Library {
+  playlists?: Playlist[];
+  effects?: Song[];
   version: 1;
   folders: Folder[];
   scenes: Scene[];
@@ -111,7 +134,7 @@ export function detectSource(value: string) {
   try {
     const hostname = new URL(value).hostname.toLowerCase().replace(/\.$/, "");
     if (/(^|\.)suno\.(com|ai)$/.test(hostname)) return "Suno";
-    if (hostname === "youtu.be" || hostname === "youtube.com" || hostname.endsWith(".youtube.com")) return "YouTube";
+    if (/(^|\.)(youtu\.be|youtube\.com|youtube-nocookie\.com)$/.test(hostname)) return "YouTube";
     if (hostname === "dropbox.com" || hostname === "www.dropbox.com") return "Dropbox";
     return "Direct audio";
   } catch { return "Invalid URL"; }
@@ -225,10 +248,31 @@ export function validScene(value: unknown): value is Scene {
   return new Set(scene.tracks.map(track => track.id)).size === scene.tracks.length;
 }
 
+export function validSong(value: unknown): value is Song {
+  const song = record(value);
+  return !!song && validId(song.id) && validName(song.name) && numberInRange(song.volume, 0, 100)
+    && typeof song.url === "string" && ["Uploaded audio", "Direct audio", "Dropbox"].includes(detectSource(song.url));
+}
+
+function uniqueItems<T extends { id: string }>(value: unknown, valid: (item: unknown) => item is T): value is T[] {
+  return Array.isArray(value) && value.length <= 500 && value.every(valid)
+    && new Set(value.map(item => item.id)).size === value.length;
+}
+
+export function validPlaylist(value: unknown): value is Playlist {
+  const list = record(value);
+  return !!list && validId(list.id) && validName(list.name) && typeof list.shuffle === "boolean"
+    && (list.repeat === "off" || list.repeat === "one" || list.repeat === "all")
+    && uniqueItems(list.tracks, validSong);
+}
+
 export function validLibrary(value: unknown): value is Library {
   const data = record(value);
   if (!data
     || data.version !== 1
+    || (data.effects !== undefined && !uniqueItems(data.effects, validSong))
+    || (data.playlists !== undefined && (!uniqueItems(data.playlists, validPlaylist)
+      || data.playlists.reduce((sum, list) => sum + list.tracks.length, 0) > LIBRARY_LIMITS.totalTracks))
     || !Array.isArray(data.folders)
     || !Array.isArray(data.scenes)
     || data.folders.length < 1

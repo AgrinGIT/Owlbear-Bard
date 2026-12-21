@@ -9,6 +9,8 @@ const headers = {
 const json = (data, status = 200) => Response.json(data, { status, headers });
 const error = (status, message) => json({ error: message }, status);
 
+const addedAt = object => Number(object.customMetadata.addedAt) || object.uploaded?.getTime() || 0;
+
 async function catalog(bucket) {
   const items = [];
   let cursor;
@@ -16,7 +18,7 @@ async function catalog(bucket) {
     const page = await bucket.list({ prefix: "music/", include: ["customMetadata"], cursor });
     for (const object of page.objects) {
       const { name, folder, format } = object.customMetadata;
-      items.push({ id: object.key.slice(6), size: object.size, name, folder, format });
+      items.push({ id: object.key.slice(6), size: object.size, addedAt: addedAt(object), name, folder, format });
     }
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
@@ -53,7 +55,7 @@ async function upload(request, bucket, fields) {
   const { items, used } = await catalog(bucket);
   if (items.some(item => item.id === id)) return json({ id, duplicate: true });
   if (items.length >= limits.count || used + length > limits.total) return error(409, "Music library quota reached.");
-  await bucket.put("music/" + id, data, { httpMetadata: { contentType }, customMetadata: { ...fields, format } });
+  await bucket.put("music/" + id, data, { httpMetadata: { contentType }, customMetadata: { ...fields, format, addedAt: String(Date.now()) } });
   return json({ id }, 201);
 }
 
@@ -70,7 +72,7 @@ async function mutate(request, bucket, key) {
     const object = await bucket.get(key);
     if (!object) return error(404, "Track not found.");
     await bucket.put(key, object.body, {
-      httpMetadata: object.httpMetadata, customMetadata: { ...object.customMetadata, ...fields },
+      httpMetadata: object.httpMetadata, customMetadata: { ...object.customMetadata, ...fields, addedAt: String(addedAt(object)) },
     });
     return json({ updated: true });
   }

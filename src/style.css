@@ -1374,3 +1374,76 @@ dialog.wide .dialog-actions {
   .song label { grid-column: span 3; }
   .song button { margin-top: 0; }
 }
+
+/* Navigation and the independent playlist transport */
+.shell { height: 100dvh; display: flex; flex-direction: column; }
+.shell > :not(main) { flex-shrink: 0; }
+.shell > main { height: auto; min-height: 310px; flex: 1; }
+.tabs, .deck-buttons, .timeline, .level, .bulk, .list-fields, .entry { display: flex; align-items: center; gap: 6px; }
+.tabs { padding: 5px 16px; background: #171521; border-bottom: 1px solid #302c3b; overflow: auto; }
+.tabs button, .deck button, .tile button, .entry button, .bulk button {
+  background: transparent; border-radius: 7px; padding: 7px 9px; font-size: 12px;
+  color: #bdb6cf; white-space: nowrap; transition: background .15s;
+}
+.tabs button:hover, .deck button:hover, .tile button:hover, .entry button:hover, .bulk button:hover { background: #312942; color: white; }
+.tabs button[aria-pressed=true], .deck button.active { color: #efe6ff; background: #443362; }
+button:disabled { cursor: default; opacity: .5; }
+.collection { overflow: auto; padding: 20px; font-size: 13px; }
+.collection p, .tile small, .deck small, .entry small { color: #b3a9c4; font-size: 12px; }
+.collection .scene-heading { align-items: center; margin-bottom: 8px; }
+.collection p { margin: 0 0 18px; }
+.collection select { margin: 0 12px 18px; background: #272235; border-radius: 7px; border: 1px solid #493a5b; padding: 8px; color: inherit; }
+.tiles { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill,minmax(205px,1fr)); }
+.tile {
+  display: grid; grid-template-columns: minmax(0,1fr) auto auto; padding: 9px;
+  border-radius: 12px; border: 1px solid #363041; background: linear-gradient(150deg,#292336,#1a1724);
+}
+.tile.active { border-color: #9875ff; }
+.tile .start { text-align: left; color: #bb9bfd; padding: 10px 6px; }
+.tile strong { color: white; margin-left: 6px; font-size: 13px; }
+.tile small, .tile .level { grid-column: 1/-1; padding: 4px 6px; }
+.tile .start, .entry small, .deck strong, .deck small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.deck {
+  display: grid; grid-template-columns: minmax(110px,1fr) auto minmax(115px,24%); align-items: center;
+  padding: 9px 20px; gap: 5px 10px; background: #211b30; border-bottom: 1px solid #40364f; font-size: 12px;
+}
+.deck .song-title:only-of-type, .deck .song-title:nth-last-child(2) { grid-column: 1/-1; }
+.deck small { font-size: 11px; margin-top: 3px; }
+.deck-buttons { gap: 2px; }
+.deck-buttons button { font-size: 15px; }
+.timeline { grid-column: 1/-1; color: #c5bad8; }
+.level, .timeline, .bulk { font-size: 11px; font-variant-numeric: tabular-nums; }
+.level output { width: 34px; color: #c3b8d6; }
+.level input, .timeline input { flex: 1; min-width: 0; width: 100%; }
+.list-fields, .entry { gap: 8px; margin-bottom: 12px; }
+.list-fields label, .entry .level { flex-direction: row; align-items: center; margin: 0; white-space: nowrap; }
+.list-fields input:not([type=checkbox]), .entry > input, .entry small { flex: 1; min-width: 0; }
+.list-fields select { width: auto; }
+.entry { background: #241f2f; padding: 7px; border-radius: 9px; font-size: 12px; }
+.entry > span { color: #c8b0ff; cursor: grab; }
+.entry.over { outline: 1px dashed #ad8eff; }
+.entry .level { width: 28%; }
+.entry button, .tile button:not(.start) { font-size: 16px; }
+.music .filters { margin-top: 10px; }
+.music .bulk { gap: 7px; margin: 6px 0; color: #b2a2cb; }
+.music .song { grid-template-columns: auto minmax(0,1.3fr) minmax(0,1fr) repeat(5,auto); gap: 6px; }
+.music .song button { padding-inline: 8px; min-height: 34px; white-space: nowrap; }
+.song .select-song { margin: 29px 3px 0; }
+.music .song small { font-size: 10px; }
+.music .song .audition, .music .song .play { color: #dfceff; }
+.music .song .play { background: #40335e; }
+.music-tools input, .music-tools select, .song input, .song label { min-width: 0; }
+@media (max-width: 650px) {
+  .tabs { gap: 1px; padding-inline: 7px; }
+  .tabs button { padding-inline: 7px; }
+  .deck { padding-inline: 10px; grid-template-columns: 1fr minmax(110px,30%); }
+  .deck .song-title { grid-column: 1/-1; }
+  .music .song { grid-template-columns: auto repeat(5,1fr); }
+  .music .song label { grid-column: span 2; }
+  .music .song label:nth-of-type(2) { grid-column: span 3; }
+  .music .song button { margin-top: 0; }
+  .music .audition { grid-column: 2; }
+  .list-fields, .entry, .scene-heading { flex-wrap: wrap; }
+  .list-fields input:not([type=checkbox]), .entry > input { flex-basis: 130px; }
+  .entry .level { min-width: 100px; }
+}

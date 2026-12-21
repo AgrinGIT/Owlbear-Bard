@@ -1,7 +1,26 @@
-type Song = { id: string; name: string; folder: string; format: string; size: number };
+import { bilingual as bi, clock, language, t } from "./i18n";
+
+const durations = new Map<string, number>();
+
+export function filterSongs(items: Song[], query: string, folder: string, key: string, reverse: boolean,
+  times: Map<string, number>) {
+  const search = query.trim().toLocaleLowerCase();
+  const byName = new Intl.Collator(language, { numeric: true, sensitivity: "base" });
+  return items.filter(song => (!folder || song.folder === folder) && song.name.toLocaleLowerCase().includes(search))
+    .sort((a, b) => {
+      const x = times.get(a.id), y = times.get(b.id);
+      if (key === "duration" && (x === undefined) !== (y === undefined)) return x === undefined ? 1 : -1;
+      const delta = key === "addedAt" ? a.addedAt - b.addedAt : key === "duration" ? (x ?? 0) - (y ?? 0) : 0;
+      return (reverse ? -1 : 1) * (delta || byName.compare(a.name, b.name));
+    });
+}
+
+type Song = { addedAt: number; id: string; name: string; folder: string; format: string; size: number };
 type Catalog = { items: Song[]; used: number; limits: { total: number; file: number; count: number } };
 type Options = {
   manager: boolean;
+  preview: (url: string, name: string) => void;
+  play: (url: string, name: string) => void;
   action: string;
   pick: (url: string, name: string) => void;
   inUse: (url: string) => boolean;
@@ -9,8 +28,8 @@ type Options = {
 };
 
 const sizeLabel = (bytes: number) => bytes < 1024 ** 2
-  ? Math.ceil(bytes / 1024) + " KiB" : Number((bytes / 1024 ** 2).toFixed(1)) + " MiB";
-const message = (error: unknown) => error instanceof Error ? error.message : "Request failed.";
+  ? Math.ceil(bytes / 1024) + bi(" KiB", " КиБ") : Number((bytes / 1024 ** 2).toFixed(1)) + bi(" MiB", " МиБ");
+const message = (error: unknown) => error instanceof Error ? t(error.message) : t("Request failed.");
 const fields = (name: string, folder: string) => ({
   "X-Name": encodeURIComponent(name.trim()), "X-Folder": encodeURIComponent(folder.trim()), "X-Bard": "1",
 });
@@ -18,17 +37,17 @@ const fields = (name: string, folder: string) => ({
 async function api<T>(path: string, method = "GET", headers = {}): Promise<T> {
   const response = await fetch("/api/" + path, { method, headers: { "X-Bard": "1", ...headers } });
   if (!response.headers.get("Content-Type")?.includes("application/json")) {
-    throw new Error("Start npm run dev:r2 and open the extension on port 8787.");
+    throw new Error(t("Start npm run dev:r2 and open the extension on port 8787."));
   }
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || "Music service unavailable.");
+  if (!response.ok) throw new Error(data.error || t("Music service unavailable."));
   return data;
 }
 
 function upload(file: File, folder: string, progress: HTMLProgressElement) {
   const ext = file.name.split(".").pop()?.toLowerCase();
-  if (!ext || !["mp3", "ogg", "wav", "m4a"].includes(ext)) throw new Error("Unsupported file extension.");
-  const name = file.name.slice(0, -ext.length - 1).trim().slice(0, 80) || "Untitled";
+  if (!ext || !["mp3", "ogg", "wav", "m4a"].includes(ext)) throw new Error(t("Unsupported file extension."));
+  const name = file.name.slice(0, -ext.length - 1).trim().slice(0, 80) || t("Untitled");
   return new Promise<boolean>((resolve, reject) => {
     const request = new XMLHttpRequest();
     request.open("POST", "/api/music");
@@ -36,9 +55,9 @@ function upload(file: File, folder: string, progress: HTMLProgressElement) {
     for (const [key, value] of Object.entries(fields(name, folder))) request.setRequestHeader(key, value);
     request.setRequestHeader("X-Format", ext);
     request.upload.onprogress = event => { progress.value = Math.min(99, event.loaded / file.size * 100); };
-    request.onerror = () => reject(new Error("Upload interrupted."));
+    request.onerror = () => reject(new Error(t("Upload interrupted.")));
     request.onload = () => {
-      if (!request.response?.id) return reject(new Error(request.response?.error || "Upload failed."));
+      if (!request.response?.id) return reject(new Error(request.response?.error || t("Upload failed.")));
       progress.value = 100;
       resolve(request.response.duplicate);
     };
@@ -50,21 +69,28 @@ export function openMusic(options: Options) {
   const dialog = document.createElement("dialog");
   dialog.className = "music wide";
   dialog.innerHTML = `<section>
-    <div class="dialog-head"><h2>Music library</h2><button class="dialog-x" aria-label="Close">×</button></div>
-    <p class="music-status" role="status">Connecting…</p>
+    <div class="dialog-head"><h2>${t("Music library")}</h2><button class="dialog-x" aria-label="${t("Close")}">×</button></div>
+    <p class="music-status" role="status">${t("Connecting…")}</p>
     <div class="access" hidden>
-      <input type="password" aria-label="Access code" placeholder="Access code" autocomplete="off">
-      <button class="primary">Connect</button>
+      <input type="password" aria-label="${t("Access code")}" placeholder="${t("Access code")}" autocomplete="off">
+      <button class="primary">${t("Connect")}</button>
     </div>
     <div class="catalog" hidden>
       <div class="music-tools">
-        <select aria-label="Filter folder"></select>
-        <input class="destination" list="music-folders" maxlength="40" placeholder="Upload folder" aria-label="Upload folder">
+        <select aria-label="${t("Filter folder")}"></select>
+        <input class="destination" list="music-folders" maxlength="40" placeholder="${t("Upload folder")}" aria-label="${t("Upload folder")}">
         <datalist id="music-folders"></datalist>
       </div>
-      <button class="drop">Choose files or drop here <small>MP3 · WAV · OGG · M4A · 25 MiB each</small></button>
+      <button class="drop">${t("Choose files or drop here")} <small>${t("MP3 · WAV · OGG · M4A · 25 MiB each")}</small></button>
       <input type="file" multiple hidden accept=".mp3,.wav,.ogg,.m4a">
       <div class="queue" aria-live="polite"></div>
+      <div class="music-tools filters">
+        <input type="search" placeholder="${t("Search tracks")}" aria-label="${t("Search tracks")}">
+        <select class="sort" aria-label="${t("Sort by")}"><option value="name">${t("Name")}</option><option value="duration">${t("Duration")}</option><option value="addedAt">${t("Date added")}</option></select>
+        <button class="secondary direction" title="${t("Reverse order")}">⇅</button>
+      </div>
+      <div class="bulk"><input type="checkbox" class="all" aria-label="${t("Select all")}"><span class="count"></span>
+        <button class="move">${t("Move")}</button><button class="erase">${t("Delete")}</button></div>
       <div class="songs"></div>
     </div>
   </section>`;
@@ -84,58 +110,187 @@ export function openMusic(options: Options) {
   let data: Catalog;
   let busy = false;
   close.onclick = () => dialog.close();
-  dialog.onclose = () => dialog.remove();
+  const search = get<HTMLInputElement>("[type=search]");
+  const sort = get<HTMLSelectElement>(".sort");
+  const all = get<HTMLInputElement>(".all");
+  const move = get<HTMLButtonElement>(".move");
+  const erase = get<HTMLButtonElement>(".erase");
+  const selected = new Set<string>();
+  let reverse = false;
+  let audition = "";
+  const probes = new Map<string, () => void>();
+  const pending: Song[] = [];
+  const unavailable = new Set<string>();
+  const blocked = t("Remove references and stop playback before deleting.");
+  const stop = () => {
+    if (audition) options.preview("", "");
+    audition = "";
+  };
+  dialog.onclose = () => {
+    stop();
+    for (const release of probes.values()) release();
+    dialog.remove();
+  };
+  window.addEventListener("pagehide", stop, { once: true });
+  dialog.addEventListener("close", () => window.removeEventListener("pagehide", stop));
+
+  function measure() {
+    while (dialog.open && probes.size < 3 && pending.length) {
+      const song = pending.shift()!;
+      if (probes.has(song.id) || durations.has(song.id) || unavailable.has(song.id)) continue;
+      const audio = new Audio();
+      const timeout = window.setTimeout(() => finish(), 12000);
+      const release = () => {
+        clearTimeout(timeout);
+        probes.delete(song.id);
+        audio.onloadedmetadata = audio.onerror = null;
+        audio.removeAttribute("src");
+        audio.load();
+      };
+      const finish = () => {
+        if (Number.isFinite(audio.duration)) durations.set(song.id, audio.duration);
+        else unavailable.add(song.id);
+        release();
+        const label = dialog.querySelector<HTMLElement>('[data-duration="' + song.id + '"]');
+        if (label) label.textContent = clock(durations.get(song.id) ?? NaN);
+        measure();
+        if (!probes.size && sort.value === "duration") reorder();
+      };
+      probes.set(song.id, release);
+      audio.preload = "metadata";
+      audio.onloadedmetadata = audio.onerror = finish;
+      audio.src = "/api/music/" + song.id;
+    }
+  }
+
+  function visible() {
+    return filterSongs(data.items, search.value, filter.value, sort.value, reverse, durations);
+  }
+
+  function reorder() {
+    const list = get(".songs");
+    const rows = new Map(Array.from(list.querySelectorAll<HTMLElement>(".song"), row => [row.dataset.id, row]));
+    for (const song of visible()) {
+      const row = rows.get(song.id);
+      if (row) list.append(row);
+    }
+  }
+
+  function selection() {
+    const count = selected.size;
+    all.checked = count > 0 && count === get(".songs").children.length;
+    all.indeterminate = count > 0 && !all.checked;
+    move.disabled = erase.disabled = !count;
+    get(".count").textContent = String(count);
+  }
+
+  function reset() { selected.clear(); render(); }
+  search.oninput = reset;
+  sort.onchange = () => { reverse = sort.value === "addedAt"; reorder(); };
+  get(".direction").onclick = () => { reverse = !reverse; reorder(); };
+  all.onchange = () => {
+    selected.clear();
+    if (all.checked) for (const item of visible()) selected.add(item.id);
+    render();
+  };
+  function used(song: Song) {
+    return audition === song.id || options.inUse("/api/music/" + song.id);
+  }
+  function batch(remove: boolean) {
+    const targets = data.items.filter(song => selected.has(song.id));
+    if (remove && targets.some(used)) { status.textContent = blocked; return; }
+    if (remove && !confirm(bi("Delete selected files?", "Удалить выбранные файлы?") + " (" + targets.length + ")")) return;
+    const folder = remove ? "" : prompt(t("Move to folder"), destination.value);
+    if (folder === null) return;
+    void run(async () => {
+      for (const song of targets) {
+        if (remove && used(song)) throw new Error(blocked);
+        await api("music/" + song.id, remove ? "DELETE" : "PATCH", remove ? {} : fields(song.name, folder));
+        selected.delete(song.id);
+      }
+    });
+  }
+  move.onclick = () => batch(false);
+  erase.onclick = () => batch(true);
+
   dialog.oncancel = event => { if (busy) event.preventDefault(); };
 
   function render() {
     const list = get(".songs");
     list.replaceChildren();
-    const songs = data.items.filter(item => !filter.value || item.folder === filter.value)
-      .sort((a, b) => a.name.localeCompare(b.name));
-    if (!songs.length) list.textContent = "No music here yet.";
+    const songs = visible();
+    if (!songs.length) list.textContent = t("No music here yet.");
     for (const song of songs) {
       const url = "/api/music/" + song.id;
       const row = document.createElement("div");
       row.className = "song";
-      row.innerHTML = `<label>Name<input maxlength="80"></label><label>Folder<input list="music-folders" maxlength="40" placeholder="Unfiled"></label>
-        <button class="secondary save">Save</button><button class="danger-text remove">Delete</button>
+      row.dataset.id = song.id;
+      row.innerHTML = `<input class="select-song" type="checkbox"><label>${t("Name")}<input maxlength="80"></label><label>${t("Folder")}<input list="music-folders" maxlength="40" placeholder="${t("Unfiled")}"></label>
+        <button class="secondary audition" title="${t("Preview locally")}">🎧</button>
+        <button class="secondary play" title="${t("Play for everyone")}">▶</button>
+        <button class="secondary save">${t("Save")}</button><button class="danger-text remove">${t("Delete")}</button>
         <button class="primary pick"></button>`;
-      const [name, folder] = row.querySelectorAll("input");
+      const [check, name, folder] = row.querySelectorAll("input");
+      check.setAttribute("aria-label", song.name);
+      check.checked = selected.has(song.id);
+      check.onchange = () => { if (check.checked) selected.add(song.id); else selected.delete(song.id); selection(); };
+      const preview = row.querySelector<HTMLButtonElement>(".audition")!;
+      if (audition === song.id) { preview.textContent = "■"; preview.title = t("Stop preview"); }
+      preview.onclick = () => {
+        if (audition === song.id) stop();
+        else { audition = song.id; options.preview(url, song.name); }
+        render();
+      };
+      row.querySelector<HTMLButtonElement>(".play")!.onclick = () => {
+        stop();
+        options.play(url, song.name);
+        dialog.close();
+      };
       name.value = song.name;
       folder.value = song.folder;
       const detail = document.createElement("small");
       detail.textContent = song.format.toUpperCase() + " · " + sizeLabel(song.size);
+      const length = document.createElement("span");
+      length.dataset.duration = song.id;
+      length.textContent = clock(durations.get(song.id) ?? NaN);
+      detail.prepend(length, " · ");
+      if (song.addedAt) detail.title = new Date(song.addedAt).toLocaleString(language);
       name.after(detail);
       const pick = row.querySelector<HTMLButtonElement>(".pick")!;
       pick.textContent = options.action;
       pick.onclick = () => { dialog.close(); options.pick(url, song.name); };
       row.querySelector<HTMLButtonElement>(".save")!.onclick = () => {
-        if (!name.value.trim()) { status.textContent = "Enter a track name."; return; }
+        if (!name.value.trim()) { status.textContent = t("Enter a track name."); return; }
         void run(() => api("music/" + song.id, "PATCH", fields(name.value, folder.value)));
       };
       const remove = row.querySelector<HTMLButtonElement>(".remove")!;
-      if (options.inUse(url)) {
+      if (used(song)) {
         remove.disabled = true;
-        remove.textContent = "In use";
-        remove.title = "Remove this track from scenes and stop playback before deleting.";
+        remove.textContent = t("In use");
+        remove.title = blocked;
       }
       remove.onclick = () => {
-        if (confirm("Delete this audio file? Other libraries and backups may still use it.")) {
+        if (used(song)) { status.textContent = blocked; return; }
+        if (confirm(t("Delete this audio file? Other libraries and backups may still use it."))) {
           void run(() => api("music/" + song.id, "DELETE"));
         }
       };
       list.append(row);
     }
+    selection();
   }
 
   async function refresh() {
     data = await api<Catalog>("music");
     const folders = [...new Set(data.items.map(item => item.folder).filter(Boolean))].sort();
     const previous = filter.value;
-    filter.replaceChildren(new Option("All folders", ""), ...folders.map(f => new Option(f, f)));
+    filter.replaceChildren(new Option(t("All folders"), ""), ...folders.map(f => new Option(f, f)));
     if (folders.includes(previous)) filter.value = previous;
     get("datalist").replaceChildren(...folders.map(f => new Option(f, f)));
-    status.textContent = `Local R2 · ${data.items.length}/${data.limits.count} files · ${sizeLabel(data.used)} of ${sizeLabel(data.limits.total)} · Files persist after closing.`;
+    status.textContent = `${bi("Local R2", "Локальный R2")} · ${data.items.length}/${data.limits.count} · ${sizeLabel(data.used)} / ${sizeLabel(data.limits.total)} · ${bi("Files persist after closing.", "Файлы сохраняются после закрытия.")}`;
+    pending.splice(0, pending.length, ...data.items);
+    measure();
+    selected.clear();
     catalog.hidden = false;
     render();
   }
@@ -144,14 +299,17 @@ export function openMusic(options: Options) {
     if (busy) return;
     busy = close.disabled = catalog.inert = true;
     try { await task(); await refresh(); }
-    catch (error) { status.textContent = message(error); }
+    catch (error) {
+      try { await refresh(); } catch { /* keep original error */ }
+      status.textContent = message(error);
+    }
     finally { busy = close.disabled = catalog.inert = false; }
   }
 
   function add(files: File[]) {
     if (busy || !files.length) return;
     queue.replaceChildren();
-    filter.value = "";
+    filter.value = search.value = "";
     void run(async () => {
       for (const file of files) {
         const row = document.createElement("div");
@@ -164,15 +322,15 @@ export function openMusic(options: Options) {
         queue.append(row);
         queue.scrollTop = queue.scrollHeight;
         try {
-          if (!file.size || file.size > data.limits.file) throw new Error("Choose a non-empty file up to 25 MiB.");
+          if (!file.size || file.size > data.limits.file) throw new Error(t("Choose a non-empty file up to 25 MiB."));
           const duplicate = await upload(file, destination.value, progress);
-          result.textContent = duplicate ? "Already in library" : "Uploaded";
+          result.textContent = duplicate ? t("Already in library") : t("Uploaded");
         } catch (error) { result.textContent = message(error); result.className = "failed"; }
       }
     });
   }
 
-  filter.onchange = () => { destination.value = filter.value; render(); };
+  filter.onchange = () => { destination.value = filter.value; reset(); };
   drop.onclick = () => input.click();
   input.onchange = () => { add(Array.from(input.files || [])); input.value = ""; };
   // Inert controls still need an ancestor to prevent navigation on a second drop.
@@ -194,14 +352,14 @@ export function openMusic(options: Options) {
         await api("session", "POST", { "X-Code": value });
       }
       const session = await api<{owner: boolean}>("session");
-      if (options.manager && !session.owner) throw new Error("Owner access required.");
+      if (options.manager && !session.owner) throw new Error(t("Owner access required."));
       access.hidden = true;
       if (login) options.authorized();
       if (options.manager) await refresh();
-      else status.textContent = "Connected. Enable audio to hear uploaded tracks.";
+      else status.textContent = t("Connected. Enable audio to hear uploaded tracks.");
     } catch (error) {
       access.hidden = false;
-      status.textContent = message(error) + " Use the " + (options.manager ? "owner" : "listener") + " code from the local server’s access file.";
+      status.textContent = message(error) + " " + t(options.manager ? "Use the owner code from the local access file." : "Use the listener code from the local access file.");
       code.focus();
     } finally { button.disabled = false; }
   }
