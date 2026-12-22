@@ -30,6 +30,9 @@ export interface Track {
   loop: boolean;
   delayMin: number;
   delayMax: number;
+  // Playback-only times in milliseconds, relative to the scene clock.
+  heldAt?: number;
+  skipped?: number;
 }
 
 export interface Scene {
@@ -208,7 +211,7 @@ export function publicMix(state: PlaybackState): PlaybackState {
     const tracks = scene.tracks.filter(track => sourceKind(track) === "audio" && shareable(track.url))
       .map(track => ({
         ...publicSong(track), kind: "audio" as const, muted: track.muted, loop: track.loop,
-        delayMin: track.delayMin, delayMax: track.delayMax,
+        delayMin: track.delayMin, delayMax: track.delayMax, heldAt: track.heldAt, skipped: track.skipped,
       }));
     if (!tracks.length) continue;
     const { id, name, volume, fadeIn, fadeOut } = scene;
@@ -216,6 +219,24 @@ export function publicMix(state: PlaybackState): PlaybackState {
       folderId: "room", color: "#8b6ff7", icon: "", tracks } });
   }
   return { version: 1, revision, updatedAt, scope: "GLOBAL", status: state.status, pausedAt: state.pausedAt, active };
+}
+
+export function adjustTrack(state: PlaybackState, sceneId: string, trackId: string,
+  change: "pause" | "stop" | number, time = Date.now()): PlaybackState {
+  const active = state.active.flatMap(item => {
+    if (item.scene.id !== sceneId) return [item];
+    const at = item.pausedAt ?? (state.status === "paused" ? state.pausedAt ?? state.updatedAt : time);
+    const elapsed = Math.max(0, at - item.startedAt);
+    const tracks = item.scene.tracks.flatMap((track): Track[] => {
+      if (track.id !== trackId) return [track];
+      if (change === "stop") return [];
+      if (typeof change === "number") return [{ ...track, volume: change, muted: false }];
+      if (track.heldAt === undefined) return [{ ...track, heldAt: elapsed }];
+      return [{ ...track, heldAt: undefined, skipped: (track.skipped ?? 0) + Math.max(0, elapsed - track.heldAt) }];
+    });
+    return tracks.length ? [{ ...item, scene: { ...item.scene, tracks } }] : [];
+  });
+  return { ...state, active };
 }
 
 export function sourceKind(track: Track): "audio" | "youtube" {
@@ -293,7 +314,9 @@ function validTrack(value: unknown): value is Track {
     && typeof track.muted === "boolean"
     && typeof track.loop === "boolean"
     && numberInRange(track.delayMin, 0, 3600)
-    && numberInRange(track.delayMax, 0, 3600);
+    && numberInRange(track.delayMax, 0, 3600)
+    && (track.heldAt === undefined || numberInRange(track.heldAt, 0, Number.MAX_SAFE_INTEGER))
+    && (track.skipped === undefined || numberInRange(track.skipped, 0, Number.MAX_SAFE_INTEGER));
 }
 
 export function validScene(value: unknown): value is Scene {

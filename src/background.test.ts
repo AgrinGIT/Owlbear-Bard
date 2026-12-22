@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CHANNEL, LOCAL_CHANNEL, MASTER_KEY, Scene, emptyState } from "./model";
+import { adjustTrack, CHANNEL, LOCAL_CHANNEL, MASTER_KEY, Scene, emptyState } from "./model";
 
 const sdk = vi.hoisted(() => ({
   party: vi.fn(),
@@ -261,6 +261,36 @@ describe("background playback", () => {
     expect(audio.muted).toBe(false);
     expect(audio.playCalls).toBe(1);
     expect(JSON.parse(localStorage.getItem(MASTER_KEY)!)).toEqual({ volume: 40, muted: false });
+  });
+
+  it("pauses, adjusts and stops a single layer without restarting adjacent tracks", async () => {
+    await startBackground();
+    const mix = scene("night");
+    mix.fadeOut = 0;
+    mix.tracks.push(scene("rain").tracks[0]);
+    let snapshot = { ...emptyState(), revision: 10001, active: [{ scene: mix, startedAt: 1000 }] };
+    const apply = () => sdk.handlers[CHANNEL]({ connectionId: "local", data: { type: "MIX", state: snapshot } });
+    const change = (op: number | "stop" | "pause") => {
+      snapshot = { ...adjustTrack(snapshot, "night", "rain", op), revision: snapshot.revision + 1 };
+      apply();
+    };
+    apply();
+    const [a, b] = FakeAudio.instances.slice(-2);
+    a.emit("loadedmetadata");
+    b.emit("loadedmetadata");
+    change("pause");
+    expect(b.paused).toBe(true);
+    vi.advanceTimersByTime(4000);
+    change(25);
+    expect(b.volume).toBeCloseTo(0.2);
+    change("pause");
+    expect(b.currentTime).toBeCloseTo(9);
+    expect(b.playCalls).toBe(2);
+    change("stop");
+    expect(b.paused).toBe(true);
+    expect(a.paused).toBe(false);
+    expect(a.playCalls).toBe(1);
+    expect(mix.tracks).toHaveLength(2);
   });
 
   it("resumes a paused mix at the previous position without replacing its audio", async () => {

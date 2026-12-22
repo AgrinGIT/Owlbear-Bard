@@ -1,5 +1,6 @@
+import { icon, Icon } from "./icons";
 import { clock, t } from "./i18n";
-import { Collection, detectSource, normalizeAudioUrl, shareable, Playlist, Song, validSong } from "./model";
+import { PlaybackState, Collection, detectSource, normalizeAudioUrl, shareable, Playlist, Song, validSong } from "./model";
 import { Command, NowPlaying, position, validMessage } from "./queue";
 
 export const esc = (value: string) => value.replace(/[&<>"]/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[char]!);
@@ -24,21 +25,48 @@ export function collectionView(library: Collection, section: "Playlists" | "Effe
 }
 
 export function transport(now: NowPlaying, gm: boolean) {
-  const button = (op: Command["type"], title: string, glyph: string, active = false) =>
-    `<button data-op="${op}" title="${title}" aria-label="${title}" class="${active ? "active" : ""}">${glyph}</button>`;
+  const button = (op: Command["type"], title: string, glyph: Icon, active = false) =>
+    `<button data-op="${op}" title="${title}" aria-label="${title}" class="${active ? "active" : ""}">${icon(glyph)}${op === "REPEAT" && now.repeat === "one" ? "<sup>1</sup>" : ""}</button>`;
   return `<section class="deck">
-    <div class="song-title"><strong>${esc(now.song.name)}</strong>
-      <small>${now.failed ? t("Enable audio and check the source.") : (now.paused ? t("Pause") + " · " : "") + esc(now.title) + " · " + (now.index + 1) + "/" + now.count}</small></div>
+    <div class="deck-label">${t("Now playing")}</div>
+    <div class="song-title">${icon("disc")}<div><strong>${esc(now.song.name)}</strong>
+      <small>${now.failed ? t("Enable audio and check the source.") : (now.paused ? t("Paused") + " · " : "") + esc(now.title) + " · " + (now.index + 1) + " " + t("of") + " " + now.count}</small></div></div>
+    <div class="timeline"><input aria-label="${t("Seek")}" type="range" step="0.1" max="${now.duration}" ${!gm || !now.seekable ? "disabled" : ""}>
+    <time></time><span>${clock(now.duration || NaN)}</span></div>
     ${gm ? `<div class="deck-buttons">
-      ${button("PREVIOUS", t("Previous"), "⏮")}
-      ${now.paused ? button("RESUME", t("Resume"), "▶") : button("PAUSE", t("Pause"), "Ⅱ")}
-      ${button("NEXT", t("Next"), "⏭")}
-      ${button("STOP", t("Stop"), "■")}
-      ${button("SHUFFLE", t("Shuffle"), "⇄", now.shuffle)}
-      ${button("REPEAT", t("Repeat") + " · " + t(repeatLabels[now.repeat]), now.repeat === "one" ? "↻¹" : "↻", now.repeat !== "off")}
-    </div>${volume(now.song)}` : ""}
-    <div class="timeline"><time></time><input aria-label="${t("Seek")}" type="range" step="0.1" max="${now.duration}" ${!gm || !now.seekable ? "disabled" : ""}>
-    <span>${clock(now.duration || NaN)}</span></div></section>`;
+      ${button("SHUFFLE", t("Shuffle"), "shuffle", now.shuffle)}
+      ${button("PREVIOUS", t("Previous"), "prev")}
+      ${now.paused ? button("RESUME", t("Resume"), "play") : button("PAUSE", t("Pause"), "pause")}
+      ${button("NEXT", t("Next"), "next")}
+      ${button("REPEAT", t("Repeat") + " · " + t(repeatLabels[now.repeat]), "repeat", now.repeat !== "off")}
+    </div>` : ""}</section>`;
+}
+
+export function mixerRows(now: NowPlaying | null, playback: PlaybackState, gm: boolean) {
+  const row = (song: Song, glyph: Icon, paused: boolean, info: string, scene = "", locked = false) =>
+    `<div class="mix-row" data-scene-id="${esc(scene)}" data-track-id="${esc(song.id)}">
+      ${icon(glyph)}
+      <div><span title="${esc(info)}">${esc(song.name)}${paused ? " · " + t("Paused") : ""}</span>
+        ${gm ? `<input type="range" aria-label="${t("Volume")} · ${esc(song.name)}" value="${song.volume}" style="--range-value:${song.volume}%">` : ""}</div>
+      ${gm ? `<output>${song.volume}%</output>
+      <button class="toggle" title="${t(paused ? "Resume" : "Pause")}" ${locked ? "disabled" : ""}>${icon(paused ? "play" : "pause")}</button>
+      <button class="stop" title="${t("Stop")}">${icon("stop")}</button>` : ""}</div>`;
+  const items = playback.active.flatMap(({ scene, pausedAt }) => scene.tracks.map(track => {
+    const locked = pausedAt !== undefined || playback.status === "paused";
+    const glyph = /rain|дожд/i.test(track.name) ? "rain" : /city|город/i.test(track.name) ? "city" : "wave";
+    return row(track.muted ? { ...track, volume: 0 } : track, glyph, locked || track.heldAt !== undefined, scene.name, scene.id, locked);
+  }));
+  if (now) items.unshift(row(now.song, "note", now.paused, now.title));
+  return items.length ? `<section class="active-mix"><h2>${t("Active tracks")}</h2>${items.join("")}</section>` : "";
+}
+
+export function quickEffects(effects: Song[]) {
+  const glyphs: Icon[] = ["bolt", "fire", "door", "bell"];
+  return `<section class="quick"><h2>${t("Quick effects")}</h2>
+    ${effects.length ? `<div>${effects.map((effect, i) => `<button data-quick="${i}" title="${esc(effect.name)}">
+      ${icon(glyphs[i % 4])}<span>${esc(effect.name)}</span></button>`).join("")}</div>`
+      : `<button class="secondary" data-tab="Effects">＋ ${t("Add effects")}</button>`}
+    </section>`;
 }
 
 let timer: number | undefined;
@@ -49,14 +77,6 @@ export function wireTransport(now: NowPlaying | null, send: (command: Command) =
   const root = document.querySelector<HTMLElement>(".deck")!;
   for (const button of root.querySelectorAll<HTMLButtonElement>("[data-op]")) {
     button.onclick = () => send({ type: button.dataset.op } as Command);
-  }
-  const level = root.querySelector<HTMLInputElement>(".level input");
-  if (level) {
-    level.oninput = () => {
-      level.style.setProperty("--range-value", level.value + "%");
-      root.querySelector("output")!.textContent = level.value + "%";
-    };
-    level.onchange = () => send({ type: "VOLUME", value: Number(level.value) });
   }
   const seek = root.querySelector<HTMLInputElement>(".timeline input")!;
   let dragging = false;

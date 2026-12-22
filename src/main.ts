@@ -1,3 +1,4 @@
+import { icon } from "./icons";
 import { linkPicker, showLinks } from "./links";
 import { Pace } from "./pace";
 const controls = new Pace();
@@ -11,9 +12,9 @@ import ruData from "emoji-picker-element-data/ru/emojibase/data.json?url";
 import "./style.css";
 import { bilingual as bi, initLanguage, language, setLanguage, t } from "./i18n";
 import { Command, listenMusic, NowPlaying, sendMusic, validMessage } from "./queue";
-import { esc, collectionView, editor, transport, wireTransport } from "./panel";
+import { mixerRows, quickEffects, esc, collectionView, editor, transport, wireTransport } from "./panel";
 import {
-  CHANNEL, LOCAL_CHANNEL, MASTER_KEY, LIBRARY_LIMITS, Folder, Playlist, Song, migrateLibrary, LocalMessage, PlaybackState,
+  adjustTrack, CHANNEL, LOCAL_CHANNEL, MASTER_KEY, LIBRARY_LIMITS, Folder, Playlist, Song, migrateLibrary, LocalMessage, PlaybackState,
   detectSource, uploadedSource, validLibrary,
   Scene, SourceKind, SyncMessage, Track, emptyState, normalizeAudioUrl, starterLibrary, validLocalMessage, validScene, validSourceUrl, validSyncMessage, publicMix, shareable, sourceKind,
 } from "./model";
@@ -216,7 +217,7 @@ function updateMasterControls() {
   const silent = master.muted || master.volume === 0;
   const mute = document.getElementById("mute") as HTMLButtonElement | null;
   if (mute) {
-    mute.textContent = silent ? "🔇" : "🔊";
+    mute.innerHTML = icon(silent ? "mute" : "sound");
     mute.title = master.muted ? t("Unmute master volume") : t("Mute master volume");
   }
   const input = document.getElementById("master-volume") as HTMLInputElement | null;
@@ -282,40 +283,39 @@ function render() {
   if (!selectedFolder || !library.folders.some(folder => folder.id === selectedFolder)) selectedFolder = library.folders[0]?.id || "";
   const currentFolder = library.folders.find(folder => folder.id === selectedFolder);
   const scenes = library.scenes.filter(scene => scene.folderId === selectedFolder);
-  const activeNames = playback.active.map(item => {
-    const folder = library.folders.find(candidate => candidate.id === item.scene.folderId);
-    return `${folder?.name || t("Unfiled")} / ${item.scene.name}${item.pausedAt ? t(" (paused)") : ""}`;
-  });
-  if (now) activeNames.unshift(now.song.name);
   const isGm = role === "GM";
-
+  const home = section === "Scenes";
+  const silent = master.muted || master.volume === 0;
   app.innerHTML = `
-    <div class="shell">
+    <div class="shell ${home ? "home" : "subpage"}">
       <header class="topbar">
-        <div class="brand"><img src="/icon.svg" alt=""><div><strong>Owlbear Bard</strong><span id="connection" role="status">${statusText()}</span></div></div>
-        <div class="transport">
-
-          ${isGm ? `<button class="icon-btn" id="pause" title="${t("Pause / resume all")}" ${playback.active.length || now ? "" : "disabled"}>${globallyPaused() ? "▶" : pauseIcon}</button><button class="icon-btn danger" id="stop-all" title="${t("Stop all")}"><span class="stop-icon"></span></button>` : ""}
-          <button class="unlock ${audioEnabled ? "ok" : ""}" id="unlock">${audioEnabled ? t("✓ Audio enabled") : t("▶ Enable audio")}</button>
-        </div>
+        <div class="brand">${icon("wave")}<strong>Owlbear Bard</strong></div>
+        <span id="connection" role="status">${statusText()}</span>
+        <button id="locale" title="${t("Language")}">${language.toUpperCase()}</button>
+        <button id="settings" title="${t("Settings")}" aria-pressed="${section === "Settings"}">${icon("gear")}</button>
       </header>
       ${issue ? `<div role="status" class="health">${t(issueLabels[issue])}</div>` : ""}
-      <section class="mixerbar">
-        <div class="now-playing ${activeNames.length ? "" : "empty"}"><span class="pulse"></span><strong>${globallyPaused() ? t("Paused:") : t("Now playing:")}</strong><span class="now-playing-value">${activeNames.length ? activeNames.map(esc).join(" · ") : t("Nothing")}</span></div>
-        <div class="master-volume"><button class="mute" id="mute" title="${master.muted ? t("Unmute master volume") : t("Mute master volume")}">${master.muted || master.volume === 0 ? "🔇" : "🔊"}</button><input id="master-volume" aria-label="${t("Master volume")}" type="range" min="0" max="100" value="${master.volume}" style="--range-value:${master.volume}%"><span class="volume-value">${master.volume}%</span></div>
-        ${isGm ? `<div class="scope" title="${t("Scene audience")}"><button data-scope="GLOBAL" class="${playback.scope === "GLOBAL" ? "active" : ""}">${t("🌐 Everyone")}</button><button data-scope="LOCAL" class="${playback.scope === "LOCAL" ? "active" : ""}">${t("🎧 Only me")}</button></div>` : `<span class="scope-label">${playback.scope === "GLOBAL" ? t("The GM is broadcasting scenes") : t("The GM is playing scenes locally")}</span>`}
-      </section>
       <nav class="tabs">
-        ${(isGm ? ["Scenes","Music","Playlists","Effects","Settings"] : ["Scenes","Library","Settings"]).map(key =>
+        ${(isGm ? ["Scenes","Music","Playlists","Effects"] : ["Scenes","Library"]).map(key =>
           `<button data-tab="${key}" aria-pressed="${key === section}">${t(key === "Scenes" && !isGm ? "Playback" : key)}</button>`).join("")}
       </nav>
-      ${now ? transport(now, isGm) : ""}
+      ${now ? transport(now, isGm) : home && isGm ? `<section class="deck idle">
+        ${icon("disc")}<div><strong>${playback.active.length ? esc(playback.active[0].scene.name) : t("Nothing playing")}</strong>
+        <small>${playback.active.length ? t("Scenes") + " · " + playback.active.length : t("Start a scene or pick music")}</small></div>
+        <button class="secondary" data-tab="Music">${icon("note")} ${t("Music")}</button></section>` : ""}
+      ${home ? mixerRows(now, playback, isGm) : ""}
+      <section class="mixerbar">
+        <div class="master-volume"><button class="mute" id="mute" title="${master.muted ? t("Unmute master volume") : t("Mute master volume")}">${icon(silent ? "mute" : "sound")}</button><input id="master-volume" aria-label="${t("Master volume")}" type="range" min="0" max="100" value="${master.volume}" style="--range-value:${master.volume}%"><span class="volume-value">${master.volume}%</span></div>
+        ${isGm ? `<div class="scope" title="${t("Scene audience")}"><button data-scope="GLOBAL" class="${playback.scope === "GLOBAL" ? "active" : ""}">${t("Everyone")}</button><button data-scope="LOCAL" class="${playback.scope === "LOCAL" ? "active" : ""}">${t("Only me")}</button></div>` : ""}
+        <button class="unlock ${audioEnabled ? "ok" : ""}" id="unlock">${audioEnabled ? t("Audio on") : t("Enable audio")}</button>
+        ${isGm ? `<button class="icon-btn" id="pause" title="${t("Pause / resume all")}" ${playback.active.length || now ? "" : "disabled"}>${icon(globallyPaused() ? "play" : "pause")}</button><button class="icon-btn danger" id="stop-all" title="${t("Stop all")}">${icon("stop")}</button>` : ""}
+      </section>
+      ${home && isGm ? quickEffects(library.effects) : ""}
       ${section === "Settings" ? settings() : section === "Music" ? '<main class="collection saved"></main>' : section !== "Scenes" ? collectionView(library, section, now) : isGm ? `
       <main class="workspace ${foldersCollapsed ? "folders-collapsed" : ""}">
         <aside class="folders">
           <div class="section-title"><button id="toggle-folders" class="folders-toggle" title="${foldersCollapsed ? t("Expand folders") : t("Collapse folders")}">${chevronIcon(foldersCollapsed)}</button><span>${t("Folders")}</span><button id="add-folder" title="${t("New folder")}">${plusIcon}</button></div>
           <div class="folder-list">${library.folders.map(folder => `<button class="folder ${folder.id === selectedFolder ? "active" : ""}" data-folder="${folder.id}" title="${esc(folder.name)}"><span class="folder-symbol ${folder.icon ? "has-emoji" : ""}">${folder.icon ? `<b>${esc(folder.icon)}</b>` : ""}<i style="background:${esc(folder.color)}"></i></span><span>${esc(folder.name)}</span><em>${library.scenes.filter(s => s.folderId === folder.id).length}</em></button>`).join("")}</div>
-          <div class="library-actions"><button id="import" title="${t("Import an Owlbear Bard, Ambient Forge, JSON or Djinni library")}">${importIcon}<span>${t("Import")}</span></button><button id="export">${exportIcon}<span>${t("Export")}</span></button><button id="delete-all-scenes" class="delete-all-scenes">${t("Delete all folders &amp; scenes")}</button><input id="import-file" type="file" accept=".obard,.aforge,.json,.djinni,.txt,application/json,text/plain" hidden></div>
         </aside>
         <section class="scenes">
           <div class="scene-heading"><div><span>${t("Scenes")}</span><h2>${esc(currentFolder?.name || t("No folder"))}</h2></div><div class="heading-actions"><button id="edit-folder" class="secondary" ${currentFolder ? "" : "disabled"}>${t("Folder settings")}</button><button id="add-scene" class="primary" ${currentFolder ? "" : "disabled"}>${plusIcon}<span>${t("New scene")}</span></button></div></div>
@@ -329,6 +329,7 @@ function render() {
   wireCommon();
   wireTransport(now, command, room.now);
   if (section === "Settings") {
+    if (isGm) wireBackups();
     byId<HTMLSelectElement>("language").onchange = e => {
       setLanguage((e.target as HTMLSelectElement).value === "ru" ? "ru" : "en");
       render();
@@ -380,7 +381,8 @@ function settings() {
   return `<main class="collection"><h2>${t("Settings")}</h2>
     <label>${t("Language")} <select id="language"><option value="en" ${language === "en" ? "selected" : ""}>English</option>
       <option value="ru" ${language === "ru" ? "selected" : ""}>Русский</option></select></label>
-    <p>${t("Playlists and effects play for everyone over the scenes.")}</p></main>`;
+    <p>${t("Playlists and effects play for everyone over the scenes.")}</p>
+    ${role === "GM" ? `<h2>${t("Library backup")}</h2><div class="library-actions"><button id="import" title="${t("Import an Owlbear Bard, Ambient Forge, JSON or Djinni library")}">${importIcon}<span>${t("Import")}</span></button><button id="export">${exportIcon}<span>${t("Export")}</span></button><button id="delete-all-scenes" class="delete-all-scenes">${t("Delete all folders &amp; scenes")}</button><input id="import-file" type="file" accept=".obard,.aforge,.json,.djinni,.txt,application/json,text/plain" hidden></div>` : ""}</main>`;
 }
 
 function command(message: Command) {
@@ -439,12 +441,27 @@ function wireCollection() {
       row.querySelector("output")!.textContent = volume.value + "%";
     };
     volume.onchange = () => {
-      if (!isPreview) { command({ type: "LEVEL", song: item }); void saveLibrary(library); }
+      if (!isPreview) { command({ type: "LEVEL", song: item }); void saveLibrary(library).catch(() => toast(t("Local storage operation failed."), true)); }
     };
   });
 }
 
+function wireBackups() {
+  byId<HTMLButtonElement>("export").onclick = exportLibrary;
+  byId<HTMLButtonElement>("delete-all-scenes").onclick = openDeleteAllDialog;
+  byId<HTMLButtonElement>("import").onclick = () => {
+    const input = byId<HTMLInputElement>("import-file");
+    // Selecting the same backup twice does not fire `change` unless the old
+    // value is cleared first.
+    input.value = "";
+    input.click();
+  };
+  byId<HTMLInputElement>("import-file").onchange = event => void importLibrary((event.target as HTMLInputElement).files?.[0]);
+}
+
 function wireCommon() {
+  byId("locale").onclick = () => { setLanguage(language === "ru" ? "en" : "ru"); render(); };
+  byId("settings").onclick = () => { section = section === "Settings" ? "Scenes" : "Settings"; render(); };
   app.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach(button => button.onclick = () => {
     if (button.dataset.tab === "Library") return musicLibrary(t("New scene"), track => openSceneDialog(undefined, track));
     section = button.dataset.tab as Section;
@@ -466,6 +483,28 @@ function wireGm() {
   byId<HTMLButtonElement>("stop-all").onclick = () => { command({ type: "HALT" }); void publish({ ...playback, active: [], status: "playing", pausedAt: undefined }); };
   document.querySelectorAll<HTMLButtonElement>("[data-scope]").forEach(button => button.onclick = () => void publish({ ...playback, scope: button.dataset.scope as "GLOBAL" | "LOCAL" }));
   if (section !== "Scenes") return;
+  app.querySelectorAll<HTMLButtonElement>("[data-quick]").forEach(button => {
+    button.onclick = () => command({ type: "TRIGGER", song: library.effects[Number(button.dataset.quick)] });
+  });
+  app.querySelectorAll<HTMLElement>(".mix-row").forEach(row => {
+    const scene = row.dataset.sceneId!, track = row.dataset.trackId!;
+    const level = row.querySelector("input")!;
+    level.oninput = () => {
+      const value = Number(level.value);
+      row.querySelector("output")!.textContent = value + "%";
+      level.style.setProperty("--range-value", value + "%");
+      if (scene) void publish(adjustTrack(playback, scene, track, value), true);
+      else command({ type: "VOLUME", value });
+    };
+    row.querySelector<HTMLButtonElement>(".toggle")!.onclick = () => {
+      if (scene) void publish(adjustTrack(playback, scene, track, "pause"));
+      else command({ type: now?.paused ? "RESUME" : "PAUSE" });
+    };
+    row.querySelector<HTMLButtonElement>(".stop")!.onclick = () => {
+      if (scene) void publish(adjustTrack(playback, scene, track, "stop"));
+      else command({ type: "STOP" });
+    };
+  });
   byId<HTMLButtonElement>("toggle-folders").onclick = () => { foldersCollapsed = !foldersCollapsed; render(); };
   document.querySelectorAll<HTMLButtonElement>("[data-folder]").forEach(button => button.onclick = () => {
     selectedFolder = button.dataset.folder!;
@@ -503,7 +542,7 @@ function wireGm() {
       library = { ...library, scenes: library.scenes.map(item => item.id === sceneId ? updatedScene : item) };
       if (!isPreview) void saveLibrary(library).catch(() => toast(t("Local storage operation failed."), true));
       if (isActive(sceneId)) {
-        await publish({ ...playback, active: playback.active.map(item => item.scene.id === sceneId ? { ...item, scene: updatedScene } : item) }, true);
+        await publish({ ...playback, active: playback.active.map(item => item.scene.id === sceneId ? { ...item, scene: { ...item.scene, volume } } : item) }, true);
       } else if (previewSceneId === sceneId) {
         await sendLocal({ type: "PREVIEW", scene: updatedScene });
       }
@@ -513,16 +552,7 @@ function wireGm() {
   byId<HTMLButtonElement>("edit-folder").onclick = () => { const folder = library.folders.find(f => f.id === selectedFolder); if (folder) openFolderDialog(folder); };
   byId<HTMLButtonElement>("add-scene").onclick = () => openSceneDialog();
   document.getElementById("blank-add")?.addEventListener("click", () => openSceneDialog());
-  byId<HTMLButtonElement>("export").onclick = exportLibrary;
-  byId<HTMLButtonElement>("delete-all-scenes").onclick = openDeleteAllDialog;
-  byId<HTMLButtonElement>("import").onclick = () => {
-    const input = byId<HTMLInputElement>("import-file");
-    // Selecting the same backup twice does not fire `change` unless the old
-    // value is cleared first.
-    input.value = "";
-    input.click();
-  };
-  byId<HTMLInputElement>("import-file").onchange = event => void importLibrary((event.target as HTMLInputElement).files?.[0]);
+
 }
 
 function dialogShell(title: string, body: string, wide = false) {
@@ -827,7 +857,7 @@ function statusText() {
 
 function refreshStatus() {
   const label = document.getElementById("connection");
-  if (label) label.textContent = statusText();
+  if (label) label.title = label.textContent = statusText();
 }
 
 function requestState() {
@@ -864,9 +894,16 @@ async function startOwlbear() {
     // Ordinary clock updates should not replace focused controls or interrupt a drag.
     if (now && next && now.instance === next.instance && now.paused === next.paused
       && now.duration === next.duration && now.seekable === next.seekable && now.failed === next.failed
-      && now.song.volume === next.song.volume && now.index === next.index && now.shuffle === next.shuffle
+      && now.index === next.index && now.shuffle === next.shuffle
       && now.repeat === next.repeat && now.count === next.count) {
       Object.assign(now, next);
+      const row = app.querySelector<HTMLElement>('.mix-row[data-scene-id=""]');
+      const volume = row?.querySelector("input");
+      if (row && volume && !volume.matches(":active")) {
+        volume.value = String(next.song.volume);
+        volume.style.setProperty("--range-value", volume.value + "%");
+        row.querySelector("output")!.textContent = volume.value + "%";
+      }
       refreshStatus();
       return;
     }

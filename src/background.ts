@@ -95,7 +95,8 @@ function alignScene(runtime: Runtime, force: boolean) {
   if (!runtime.ready || runtime.preview || track.delayMax > 0 || !Number.isFinite(audio.duration) || !audio.duration) return;
   const active = current.active.find(item => item.scene.id === runtime.scene.id);
   const at = active?.pausedAt ?? (current.status === "paused" ? current.pausedAt ?? current.updatedAt : room.now());
-  const seconds = Math.max(0, (at - runtime.startedAt) / 1000);
+  const elapsed = track.heldAt ?? (at - runtime.startedAt);
+  const seconds = Math.max(0, (elapsed - (track.skipped ?? 0)) / 1000);
   const target = track.loop ? seconds % audio.duration : Math.min(seconds, audio.duration);
   alignAudio(audio, target, force, track.loop);
 }
@@ -247,7 +248,7 @@ function activateRuntime(runtime: Runtime) {
 function ensureRuntime(active: ActiveScene, track: Track, previewMode = false) {
   if (sourceKind(track) !== "audio" || !shareable(track.url)) return;
   const key = (previewMode ? "preview" : active.scene.id) + ":" + track.id;
-  activateRuntime(createAudio(active.scene, track, active.startedAt, key, previewMode, active.pausedAt !== undefined));
+  activateRuntime(createAudio(active.scene, track, active.startedAt, key, previewMode, active.pausedAt !== undefined || track.heldAt !== undefined));
 }
 
 function reconcile(state: PlaybackState, immediate = false) {
@@ -263,7 +264,7 @@ function reconcile(state: PlaybackState, immediate = false) {
   }
   for (const [key, item] of desired) {
     const runtime = runtimes.get(key);
-    const paused = item.active.pausedAt !== undefined;
+    const paused = item.active.pausedAt !== undefined || item.track.heldAt !== undefined;
     const resumingScene = !!runtime?.paused && !paused;
     const startedAtChanged = runtime?.startedAt !== item.active.startedAt;
     if (runtime && (runtime.source !== item.source || (startedAtChanged && !resumingScene && !resumingGlobalPause))) {

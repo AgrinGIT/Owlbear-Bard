@@ -1,6 +1,19 @@
 import { EXTENSION_ID } from "./model";
 
 const ru: Record<string, string> = {
+  "Now playing": "Сейчас играет",
+  "Quick effects": "Быстрые звуковые эффекты",
+  "Active tracks": "Активные дорожки",
+  "Nothing playing": "Ничего не играет",
+  "Start a scene or pick music": "Запустите сцену или выберите музыку",
+  "of": "из",
+  "Everyone": "Всем",
+  "Only me": "Только мне",
+  "Enable audio": "Включить звук",
+  "Audio on": "Звук включён",
+  "Manage effects": "Управление эффектами",
+  "Library backup": "Копия библиотеки",
+  "Add effects": "Добавить эффекты",
   "Saved links": "Сохранённые ссылки",
   "Edit link": "Изменить ссылку",
   "Audio files": "Аудиофайлы",
