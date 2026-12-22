@@ -1451,3 +1451,30 @@ button:disabled { cursor: default; opacity: .5; }
 }
 .health { font-size: 12px; line-height: 1.4; color: #ffe0ae; background: #362a32; padding: 7px 20px; }
 #connection { max-width: 255px; overflow-wrap: anywhere; }
+
+.saved { min-width: 0; font-size: 13px; }
+.saved-dialog form { padding: 14px; }
+.link-head, .link-tools, .link-row, .video-note { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.link-head { margin-bottom: 12px; }
+.link-head strong { margin-right: auto; }
+.link-tools { margin-bottom: 12px; }
+.link-tools input, .link-tools select { background: #251f32; color: inherit; min-width: 0; width: 0; flex: 1; padding: 8px; border: 1px solid #51445f; border-radius: 7px; }
+.saved .link-tools select { margin: 0; }
+.link-tools input { flex: 2; }
+.link-editor { display: grid; gap: 12px; }
+.link-editor small, .link-row small, .video-note, .link-results p { color: #cbc0dc; font-size: 12px; }
+.link-row { padding: 9px; background: #3c324a; border-radius: 9px; gap: 5px; margin-bottom: 6px; }
+.link-row > div { min-width: 0; flex: 1; }
+.link-row strong, .link-row small { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.link-row .link-note { flex-basis: 100%; white-space: normal; }
+.link-row button, .original { display: grid; place-items: center; border-radius: 6px; color: #eddfff; background: #514462; text-decoration: none; min-width: 30px; min-height: 30px; }
+.link-row button:hover, .original:hover { background: #765892; }
+.link-row .launch { background: #8642ae; }
+.video-slot { width: 100%; min-height: 200px; aspect-ratio: 16/9; }
+.video-slot iframe { display: block; height: 100%; width: 100%; border: none; }
+.video-note { margin-top: 8px; justify-content: space-between; }
+@media(max-width: 500px) {
+  .link-tools input { flex-basis: 100%; }
+  .link-head strong { flex-basis: 100%; }
+  .link-row button { padding: 4px; }
+}

@@ -23,7 +23,7 @@ describe("library v1", () => {
   it("migrates old backups without translating users' names and round-trips shared audio references", () => {
     const old = starterLibrary("Music");
     const upgraded = migrateLibrary(parseImportedLibrary(old).library);
-    expect(upgraded).toEqual({ ...old, effects: [], playlists: [] });
+    expect(upgraded).toEqual({ ...old, effects: [], playlists: [], links: [] });
     upgraded.effects.push(song);
     upgraded.playlists.push(list);
     const restored = parseImportedLibrary(JSON.parse(JSON.stringify(upgraded))).library;

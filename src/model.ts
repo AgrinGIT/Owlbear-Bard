@@ -66,13 +66,22 @@ export interface Playlist {
   repeat: "off" | "one" | "all";
 }
 
+export interface SavedLink {
+  id: string;
+  name: string;
+  folder: string;
+  url: string;
+  addedAt: number;
+}
+
 export type Collection = Required<Library>;
 
 export function migrateLibrary(library: Library): Collection {
-  return { ...library, playlists: library.playlists ?? [], effects: library.effects ?? [] };
+  return { ...library, links: library.links ?? [], playlists: library.playlists ?? [], effects: library.effects ?? [] };
 }
 
 export interface Library {
+  links?: SavedLink[];
   playlists?: Playlist[];
   effects?: Song[];
   version: 1;
@@ -153,6 +162,38 @@ export function shareable(value: string) {
   // Keep only public Dropbox download switches. Arbitrary queries and fragments
   // may contain capabilities even if the parameter names look innocuous.
   return !url.search || (detectSource(value) === "Dropbox" && /^\?(raw|dl)=[01]$/.test(url.search));
+}
+
+// Store only the public document URL. Never resolve short links or import access parameters.
+export function savedUrl(input: string): string | null {
+  if (!validSourceUrl(input) || uploadedSource(input) || /[\x00-\x20\\]/.test(input)) return null;
+  const url = new URL(input);
+  if (url.protocol !== "https:" || url.port || url.hash || url.href.length > LIBRARY_LIMITS.urlLength) return null;
+  const source = detectSource(input);
+  if (source === "YouTube") {
+    const host = url.hostname;
+    if (!/^(?:(?:www\.|m\.|music\.)?youtube\.com|(?:www\.)?youtu\.be|(?:www\.)?youtube-nocookie\.com)$/.test(host)) return null;
+    const path = url.pathname;
+    const id = host.endsWith("youtu.be") ? /^\/([\w-]+)\/?$/.exec(path)?.[1]
+      : path === "/watch" ? url.searchParams.get("v") : /^\/(?:shorts|embed|live)\/([\w-]+)\/?$/.exec(path)?.[1];
+    return id && /^[\w-]{11}$/.test(id) ? "https://www.youtube.com/watch?v=" + id : null;
+  }
+  if (source === "Suno") {
+    if (!/^(www\.)?suno\.(com|ai)$/.test(url.hostname) || !/^\/(?:song|s)\/[\w-]+\/?$/.test(url.pathname)) return null;
+    return url.origin + url.pathname.replace(/\/$/, "");
+  }
+  if (!shareable(input)) return null;
+  const result = normalizeAudioUrl(url.href);
+  return result.length <= LIBRARY_LIMITS.urlLength && shareable(result) ? result : null;
+}
+
+function validLink(value: unknown): value is SavedLink {
+  const link = record(value);
+  return !!link && validId(link.id) && validName(link.name)
+    && typeof link.folder === "string" && link.folder.length <= LIBRARY_LIMITS.nameLength
+    && typeof link.url === "string" && savedUrl(link.url) === link.url
+    && Number.isSafeInteger(link.addedAt) && (link.addedAt as number) >= 0
+    && Object.keys(link).every(key => ["id", "name", "folder", "url", "addedAt"].includes(key));
 }
 
 export function publicSong({ id, name, url, volume }: Song): Song {
@@ -305,6 +346,8 @@ export function validLibrary(value: unknown): value is Library {
   const data = record(value);
   if (!data
     || data.version !== 1
+    || (data.links !== undefined && (!uniqueItems(data.links, validLink)
+      || new Set(data.links.map(link => link.url)).size !== data.links.length))
     || (data.effects !== undefined && !uniqueItems(data.effects, validSong))
     || (data.playlists !== undefined && (!uniqueItems(data.playlists, validPlaylist)
       || data.playlists.reduce((sum, list) => sum + list.tracks.length, 0) > LIBRARY_LIMITS.totalTracks))

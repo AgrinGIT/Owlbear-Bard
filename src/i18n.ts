@@ -1,6 +1,22 @@
 import { EXTENSION_ID } from "./model";
 
 const ru: Record<string, string> = {
+  "Saved links": "Сохранённые ссылки",
+  "Edit link": "Изменить ссылку",
+  "Audio files": "Аудиофайлы",
+  "Open original": "Открыть оригинал",
+  "Watch locally": "Смотреть у себя",
+  "Local video only. If playback is unavailable, open the original.": "Видео только для вас. Если оно недоступно, откройте оригинал.",
+  "Enlarge the panel to show the video.": "Увеличьте окно для просмотра видео.",
+  "Outside the mix": "Вне микса",
+  "Enter a public HTTPS link without access keys.": "Введите открытую HTTPS-ссылку без ключей доступа.",
+  "Link already saved.": "Эта ссылка уже сохранена.",
+  "Source": "Источник",
+  "Open in Suno or upload an authorized audio copy.": "Откройте в Suno или загрузите разрешённую копию аудио.",
+  "No saved links yet.": "Пока нет сохранённых ссылок.",
+  "No matches.": "Ничего не найдено.",
+  "Delete this saved link? Existing tracks will be kept.": "Удалить ссылку? Уже добавленные дорожки сохранятся.",
+  "Link limit reached.": "Достигнут лимит ссылок.",
   "Choose an emoji": "Выбрать эмодзи",
   "Playback requires an Owlbear Rodeo room.": "Для воспроизведения откройте комнату Owlbear Rodeo.",
   "This active mix is too large to synchronize. Stop a scene or shorten its source URLs.": "Микс слишком велик для синхронизации. Остановите сцену или сократите ссылки.",

@@ -1,3 +1,4 @@
+import { linkPicker, showLinks } from "./links";
 import { Pace } from "./pace";
 const controls = new Pace();
 import { broadcast, Room } from "./room";
@@ -36,7 +37,7 @@ const issueLabels: Record<Issue, string> = {
 const youtubeHint = () => t("YouTube requires a visible player. Replace this track with an audio file.");
 let audition: { id: string; done: (failed: boolean) => void } | undefined;
 
-type Section = "Scenes" | "Playlists" | "Effects" | "Settings";
+type Section = "Music" | "Scenes" | "Playlists" | "Effects" | "Settings";
 let section: Section = "Scenes";
 let now: NowPlaying | null = null;
 let revision = 0;
@@ -305,11 +306,11 @@ function render() {
         ${isGm ? `<div class="scope" title="${t("Scene audience")}"><button data-scope="GLOBAL" class="${playback.scope === "GLOBAL" ? "active" : ""}">${t("🌐 Everyone")}</button><button data-scope="LOCAL" class="${playback.scope === "LOCAL" ? "active" : ""}">${t("🎧 Only me")}</button></div>` : `<span class="scope-label">${playback.scope === "GLOBAL" ? t("The GM is broadcasting scenes") : t("The GM is playing scenes locally")}</span>`}
       </section>
       <nav class="tabs">
-        ${(isGm ? ["Scenes","Library","Playlists","Effects","Settings"] : ["Scenes","Library","Settings"]).map(key =>
+        ${(isGm ? ["Scenes","Music","Playlists","Effects","Settings"] : ["Scenes","Library","Settings"]).map(key =>
           `<button data-tab="${key}" aria-pressed="${key === section}">${t(key === "Scenes" && !isGm ? "Playback" : key)}</button>`).join("")}
       </nav>
       ${now ? transport(now, isGm) : ""}
-      ${section === "Settings" ? settings() : section !== "Scenes" ? collectionView(library, section, now) : isGm ? `
+      ${section === "Settings" ? settings() : section === "Music" ? '<main class="collection saved"></main>' : section !== "Scenes" ? collectionView(library, section, now) : isGm ? `
       <main class="workspace ${foldersCollapsed ? "folders-collapsed" : ""}">
         <aside class="folders">
           <div class="section-title"><button id="toggle-folders" class="folders-toggle" title="${foldersCollapsed ? t("Expand folders") : t("Collapse folders")}">${chevronIcon(foldersCollapsed)}</button><span>${t("Folders")}</span><button id="add-folder" title="${t("New folder")}">${plusIcon}</button></div>
@@ -332,6 +333,20 @@ function render() {
       setLanguage((e.target as HTMLSelectElement).value === "ru" ? "ru" : "en");
       render();
     };
+  } else if (section === "Music" && isGm) {
+    showLinks(app.querySelector(".saved")!, library.links, {
+      files: () => musicLibrary(t("New scene"), track => openSceneDialog(undefined, track)),
+      pick: (url, name) => openSceneDialog(undefined, { ...newTrack(), url, name, kind: "audio" }),
+      manage: {
+        preview: isPreview, play: playOne,
+        update(links) {
+          const next = { ...library, links };
+          if (!validLibrary(next)) return toast(t("Link limit reached."), true);
+          library = next;
+          void persist();
+        },
+      },
+    });
   } else if (isGm && section !== "Scenes") wireCollection();
   if (isGm) wireGm();
   restoreRenderView(view);
@@ -554,6 +569,21 @@ function newTrack(): Track {
 const sunoMessage = () => t("Suno links cannot play here. If you have permission, download the audio in Suno and upload it via Library.");
 
 function musicLibrary(action: string, pick: (track: Track) => void, draft?: { tracks: Song[] }) {
+  if (draft && role === "GM" && library.links.some(link => shareable(link.url))) {
+    return linkPicker(library.links, {
+      files: () => openFiles(action, pick, draft),
+      pick: (url, name) => pick({ ...newTrack(), url, name, kind: "audio" }),
+    });
+  }
+  openFiles(action, pick, draft);
+}
+
+function playOne(url: string, name: string) {
+  command({ type: "START", list: { id: crypto.randomUUID(), name, shuffle: false, repeat: "off",
+    tracks: [{ id: crypto.randomUUID(), name, url, volume: 100 }] } });
+}
+
+function openFiles(action: string, pick: (track: Track) => void, draft?: { tracks: Song[] }) {
   openMusic({
     action, manager: role === "GM",
     pick: (url, name) => pick({ ...newTrack(), name, url, kind: "audio" }),
@@ -574,10 +604,7 @@ function musicLibrary(action: string, pick: (track: Track) => void, draft?: { tr
       } });
       return true;
     },
-    play: (url, name) => command({ type: "START", list: {
-      id: crypto.randomUUID(), name, shuffle: false, repeat: "off",
-      tracks: [{ id: crypto.randomUUID(), name, url, volume: 100 }],
-    } }),
+    play: playOne,
     authorized: () => { if (audioEnabled) void sendLocal({ type: "UNLOCK" }); },
   });
 }

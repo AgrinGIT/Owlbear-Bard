@@ -10,7 +10,7 @@ const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
   "X-Permitted-Cross-Domain-Policies": "none",
   "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), display-capture=()",
-  "Content-Security-Policy": "default-src 'self'; base-uri 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; media-src 'self' data: blob: https:; frame-src 'none'; connect-src 'self' https:; frame-ancestors https://owlbear.rodeo https://*.owlbear.rodeo http://localhost:* http://127.0.0.1:*"
+  "Content-Security-Policy": "default-src 'self'; base-uri 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; media-src 'self' data: blob: https:; frame-src https://www.youtube-nocookie.com; connect-src 'self' https:; frame-ancestors https://owlbear.rodeo https://*.owlbear.rodeo http://localhost:* http://127.0.0.1:*"
 };
 
 export default {
