@@ -6,7 +6,7 @@ import { extname } from "node:path";
 const [, , accessFile, ...samples] = process.argv;
 if (!accessFile || !samples.length) throw new Error("Pass the temporary access file and paths to audio samples.");
 const codes = (await readFile(accessFile, "utf8")).trim().split(/\s+/);
-const origin = "http://127.0.0.1:8787";
+const origin = "http://localhost:8787";
 async function api(status, path, cookie = "", method = "GET", extra = {}, body) {
   const response = await fetch(origin + "/api/" + path, {
     method, body, headers: { origin, cookie, "X-Bard": "1", ...extra }, redirect: "error",

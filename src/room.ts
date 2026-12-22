@@ -26,6 +26,7 @@ export class Room {
   private sampled = false;
   private replies = new Map<string, { id: string; at: number }>();
   private clocks = new Pace();
+  private lastProbe = new Map<string, string>();
   requests = new Requests();
   offset = 0;
   leader?: string;
@@ -63,6 +64,7 @@ export class Room {
     const changed = !this.local || this.self !== local.connectionId || this.local.role !== local.role;
     this.local = local;
     this.peers = peers.filter(p => p.connectionId !== this.self);
+    for (const id of this.lastProbe.keys()) if (!this.known(id)) this.lastProbe.delete(id);
     this.leader = elect([local, ...this.peers]);
     if (!changed && previous === this.leader) return;
     const offset = this.offset;
@@ -71,6 +73,7 @@ export class Room {
     this.sampled = false;
     this.clocks.clear();
     this.replies.clear();
+    this.lastProbe.clear();
     this.requests = new Requests();
     this.changed(previous, offset);
   }
@@ -90,6 +93,8 @@ export class Room {
     if (data.type === "PROBE") {
       if (!this.controls || revision === null || syncMessageSize(data) > 256 || !("id" in data)
         || typeof data.id !== "string" || !/^[\w-]{1,64}$/.test(data.id) || this.replies.size >= 64) return true;
+      if (this.lastProbe.get(sender) === data.id) return true;
+      this.lastProbe.set(sender, data.id);
       this.replies.set(sender, { id: data.id, at: Date.now() });
       this.clocks.run("reply", 500, () => {
         const time = Date.now();

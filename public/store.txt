@@ -12,7 +12,7 @@ learn-more: http://localhost:5173/about.html
 
 # Owlbear Bard
 
-Development draft for localhost only. Based on Ambient Forge by Marevo (MIT). YouTube playback is disabled. Imported links are preserved.
+Development draft for localhost only. Based on Ambient Forge by Marevo (MIT). YouTube videos open only in a visible local player. Imported links are preserved.
 
 Owlbear Bard is a sound scene mixer for Owlbear Rodeo. Organize music, ambience, voices, and effects into folders, combine multiple tracks in one scene, and keep playback synchronized with your table.
 
@@ -21,6 +21,7 @@ Owlbear Bard is a sound scene mixer for Owlbear Rodeo. Organize music, ambience,
 ## Features
 
 - Layer multiple audio tracks in a single sound scene.
+- Save public audio links, YouTube and Suno bookmarks in Music. Video and Suno pages stay outside the room mix.
 - Organize scenes into colored folders with custom emoji icons.
 - Play public HTTPS audio links or uploaded MP3, OGG, WAV, and M4A files with browser codec support.
 - Adjust master, scene, and individual track volume.
@@ -45,7 +46,7 @@ Browsers require a user interaction before allowing reliable audio playback, so 
 
 ## Saving and backups
 
-Your library is saved automatically in the browser. Use **Export** to create a portable `.obard` backup before clearing browser data or moving to another device. Use **Import** to restore that backup later.
+Your library is saved automatically in the browser. Open **Settings** and use **Export** to create a portable `.obard` backup before clearing browser data or moving to another device. Use **Import** to restore that backup later.
 
 ## Support
 

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { LIBRARY_KEY, MASTER_KEY, starterLibrary } from "./model";
+import { LIBRARY_KEY, MASTER_KEY, migrateLibrary, starterLibrary } from "./model";
 import { loadLibrary, saveLibrary } from "./storage";
 
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -45,4 +45,20 @@ it("can commit to IndexedDB when localStorage is denied", async () => {
   await saveLibrary(library);
   expect(put).toHaveBeenCalledWith(library, "main");
   expect(close).toHaveBeenCalledOnce();
+});
+
+it("restores saved links from the browser backup without losing playlists or effects", async () => {
+  vi.stubGlobal("indexedDB", undefined);
+  const data = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => data.get(key),
+    setItem: (key: string, value: string) => data.set(key, value),
+  });
+  const library = migrateLibrary(starterLibrary());
+  const song = { id: "theme", url: "https://example.org/music.mp3", volume: 50, name: "Theme" };
+  library.effects.push(song);
+  library.playlists.push({ id: "list", name: "Test", shuffle: false, repeat: "off", tracks: [song] });
+  library.links.push({ id: "link", name: "Тема", folder: "Город", addedAt: 1234, url: song.url });
+  await saveLibrary(library);
+  expect(migrateLibrary(await loadLibrary())).toEqual(library);
 });

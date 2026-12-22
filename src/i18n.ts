@@ -256,8 +256,8 @@ const ru: Record<string, string> = {
   "Use a public audio URL without tokens or signatures.": "Укажите общедоступную ссылку на аудио без токенов и подписей.",
   "Playback": "Воспроизведение",
   "Scene": "Сцена",
-  "Use the owner code from the local access file.": "Введите код владельца из локального файла доступа.",
-  "Use the listener code from the local access file.": "Введите код слушателя из локального файла доступа."
+  "Paste the value after Owner in the current access.txt.": "Вставьте значение после Owner из текущего access.txt.",
+  "Paste the value after Listener in the current access.txt.": "Вставьте значение после Listener из текущего access.txt."
 };
 export type Language = "en" | "ru";
 const key = EXTENSION_ID + "/language";

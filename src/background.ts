@@ -418,8 +418,5 @@ OBR.onReady(async () => {
   }, 10000);
   room.probe();
   if (room.controls) { publishMix(); deck.pulse(); }
-  else {
-    requestMix();
-
-  }
+  else requestMix();
 });

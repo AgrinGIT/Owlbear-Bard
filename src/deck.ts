@@ -67,7 +67,6 @@ export class Deck {
       this.replace();
     }
     if (this.gm) this.pulse();
-
   }
 
   panel() {

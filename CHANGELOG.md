@@ -2,6 +2,11 @@
 
 ## Owlbear Bard — Unreleased
 
+- Added a compact bilingual mixer, independent live layer controls and quick effect pads.
+- Added private saved links, folders, search, filtering, v1 backups and a manually opened visible YouTube viewer.
+- Reduced SDK traffic with local panel snapshots, grouped clock replies, request backoff and slider coalescing.
+- Switched local installation instructions and the R2 check to localhost.
+
 - Added SDK-based GM selection, sender checks, private scene snapshots and duplicate command filtering.
 - Added clock sampling, late-join and reconnect recovery, bounded drift correction and localized playback diagnostics.
 - Disabled the hidden YouTube player and removed its CSP permissions while preserving imported scene data.

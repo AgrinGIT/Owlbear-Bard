@@ -441,7 +441,10 @@ function wireCollection() {
       row.querySelector("output")!.textContent = volume.value + "%";
     };
     volume.onchange = () => {
-      if (!isPreview) { command({ type: "LEVEL", song: item }); void saveLibrary(library).catch(() => toast(t("Local storage operation failed."), true)); }
+      if (!isPreview) {
+        command({ type: "LEVEL", song: item });
+        void saveLibrary(library).catch(() => toast(t("Local storage operation failed."), true));
+      }
     };
   });
 }
@@ -931,11 +934,14 @@ async function startOwlbear() {
     render();
     requestState();
   };
+  window.addEventListener("pagehide", () => controls.flush());
   window.addEventListener("offline", refreshStatus);
-  window.addEventListener("online", () => void room.refresh().then(requestState).catch(refreshStatus));
+  window.addEventListener("online", () => controls.run("online", 3000, () => {
+    void room.refresh().then(requestState).catch(refreshStatus);
+  }));
   window.setInterval(() => {
     refreshStatus();
-    if (!lastSnapshot || Date.now() - lastSnapshot > 25000) {
+    if (navigator.onLine && (!lastSnapshot || Date.now() - lastSnapshot > 25000)) {
       void room.refresh().then(requestState).catch(refreshStatus);
     }
   }, 15000);

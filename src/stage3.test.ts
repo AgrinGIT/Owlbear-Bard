@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { chooseLanguage, clock, initLanguage, setLanguage, t } from "./i18n";
 import { parseImportedLibrary } from "./importer";
-import { EXTENSION_ID, migrateLibrary, Playlist, starterLibrary, validLibrary, validSong } from "./model";
+import { emptyState, EXTENSION_ID, migrateLibrary, Playlist, starterLibrary, validLibrary, validSong } from "./model";
 import { filterSongs } from "./music";
-import { collectionView, transport } from "./panel";
+import { collectionView, mixerRows, quickEffects, transport } from "./panel";
 import { NowPlaying, orderFor, position, validMessage } from "./queue";
 
 vi.mock("@owlbear-rodeo/sdk", () => ({ default: {} }));
@@ -84,6 +84,10 @@ it("renders escaped titles and read-only player controls", () => {
   expect(transport(now, false)).not.toContain("data-op");
   expect(transport(now, true)).toContain('data-op="PAUSE"');
   expect(transport(now, true)).not.toContain("<Rain>");
+  expect(quickEffects([song])).toContain('data-quick="0"');
+  expect(quickEffects([song])).toContain("&lt;Rain&gt;");
+  expect(mixerRows(now, emptyState(), false)).not.toMatch(/<button|<input/);
+  expect(mixerRows(now, emptyState(), true)).toContain('type="range"');
 });
 
 it("uses a permutation, keeping the current track on shuffle changes", () => {

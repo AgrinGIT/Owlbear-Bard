@@ -168,3 +168,30 @@ it("backs off repeated failed requests and suppresses duplicates", async () => {
   }
   expect(send).toHaveBeenCalledTimes(3);
 });
+
+it("flushes only the last pending position when the panel goes away", () => {
+  vi.useFakeTimers();
+  const pace = new Pace();
+  const send = vi.fn();
+  for (let value = 0; value <= 100; ++value) pace.run("SEEK", 180, () => send(value));
+  pace.flush();
+  pace.flush();
+  vi.advanceTimersByTime(500);
+  expect(send.mock.calls).toEqual([[0], [100]]);
+});
+
+it("subtracts the GM batching delay from the round-trip estimate", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(10000);
+  const room = new Room();
+  await room.start();
+  room.probe();
+  const id = send.mock.calls.at(-1)![1].id;
+  vi.advanceTimersByTime(600);
+  const sample = vi.fn();
+  const packet = { type: "CLOCK", replies: [{ id: "another", wait: 100 }, { id, wait: 400 }], time: 12500, revision: 7 };
+  room.clock(packet, "host", 0, sample);
+  room.clock(packet, "host", 0, sample);
+  expect(room.offset).toBe(2000);
+  expect(sample).toHaveBeenCalledExactlyOnceWith(7, true);
+});

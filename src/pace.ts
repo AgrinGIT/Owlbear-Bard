@@ -19,6 +19,17 @@ export class Pace {
     else flush();
   }
 
+  // Do not lose a final drag when the user closes the popover immediately.
+  flush() {
+    for (const slot of this.slots.values()) {
+      clearTimeout(slot.timer);
+      slot.timer = undefined;
+      const send = slot.send;
+      slot.send = undefined;
+      send?.();
+    }
+  }
+
   clear() {
     for (const slot of this.slots.values()) clearTimeout(slot.timer);
     this.slots.clear();

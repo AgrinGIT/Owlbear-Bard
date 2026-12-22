@@ -21,6 +21,7 @@ const emulator = new Miniflare({
   logRequests: false,
 });
 const url = await emulator.ready;
+url.hostname = "localhost";
 const file = join(await mkdtemp(join(tmpdir(), "owlbear-bard-")), "access.txt");
 await writeFile(file, `Owner  ${bindings.OWNER}\nListener  ${bindings.LISTENER}\n`, { mode: 0o600 });
 process.once("exit", () => {

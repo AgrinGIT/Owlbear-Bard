@@ -390,7 +390,7 @@ export function openMusic(options: Options) {
       else status.textContent = t("Connected. Enable audio to hear uploaded tracks.");
     } catch (error) {
       access.hidden = false;
-      status.textContent = message(error) + " " + t(options.manager ? "Use the owner code from the local access file." : "Use the listener code from the local access file.");
+      status.textContent = message(error) + " " + t(options.manager ? "Paste the value after Owner in the current access.txt." : "Paste the value after Listener in the current access.txt.");
       code.focus();
     } finally { button.disabled = false; }
   }
