@@ -1,6 +1,7 @@
 import { alignAudio, broadcast, Room } from "./room";
 import { failed, loading, playing, report, resetHealth } from "./health";
-import { sendMusic } from "./queue";
+import { Pace } from "./pace";
+const replies = new Pace();
 import { Deck } from "./deck";
 import OBR from "@owlbear-rodeo/sdk";
 import {
@@ -307,17 +308,18 @@ function unlock() {
   }
 }
 
-function publishMix() {
+function publishMix(remoteOnly = false) {
   if (!room.controls) return;
   const local = { type: "STATE", state: current } satisfies SyncMessage;
   const remote = { type: "STATE", state: publicMix(current) } satisfies SyncMessage;
-  if (validSyncMessage(local)) void broadcast(CHANNEL, local, { destination: "LOCAL" });
+  if (!remoteOnly && validSyncMessage(local)) void broadcast(CHANNEL, local, { destination: "LOCAL" });
   if (validSyncMessage(remote)) void broadcast(CHANNEL, remote, { destination: "REMOTE" });
 }
 
 function requestMix() {
   if (room.controls) return publishMix();
-  if (room.leader) void broadcast(CHANNEL, { type: "REQUEST_STATE" }, { destination: "REMOTE" });
+  if (room.leader) void room.requests.send("mix", 2000, () =>
+    broadcast(CHANNEL, { type: "REQUEST_STATE" }, { destination: "REMOTE" }));
 }
 
 function correct(initial = false) {
@@ -328,6 +330,7 @@ function correct(initial = false) {
 }
 
 function changed(previous?: string, offset = 0) {
+  replies.clear();
   stopPreview();
   if (room.controls) {
     // When promoted, keep the last public scene clocks in the new leader's time base.
@@ -346,7 +349,10 @@ function changed(previous?: string, offset = 0) {
   report();
 }
 
+let started = false;
 OBR.onReady(async () => {
+  if (started) return;
+  started = true;
   audioUnlocked = false;
   loadMaster();
   await room.start();
@@ -357,12 +363,24 @@ OBR.onReady(async () => {
   OBR.broadcast.onMessage(CHANNEL, ({ data, connectionId }) => {
     if (room.clock(data, connectionId, current.revision, (revision, initial) => {
       if (revision > current.revision) requestMix();
+      report(room.offset);
       correct(initial && Math.abs(room.offset) >= 1500);
     })) return;
     if (!validSyncMessage(data) || !room.known(connectionId)) return;
     if (data.type === "REQUEST_STATE") {
-      if (room.controls) publishMix();
-      if (connectionId === room.self) report();
+      if (connectionId === room.self) {
+        replies.run("panel", 500, () => {
+          report(room.offset);
+          if (!room.leader) return;
+          deck.panel();
+          void broadcast(CHANNEL, { type: "STATE", state: current }, { destination: "LOCAL" });
+        });
+      } else if (room.controls) {
+        replies.run("room", 1500, () => {
+          deck.pulse();
+          publishMix(true);
+        });
+      }
       return;
     }
     if (!room.fromLeader(connectionId) || data.state.revision <= current.revision) return;
@@ -388,10 +406,9 @@ OBR.onReady(async () => {
     await room.refresh();
     room.probe();
     requestMix();
-    if (!room.controls) void sendMusic({ type: "QUERY" });
     report();
   };
-  window.addEventListener?.("online", () => void reconnect().catch(() => loading()));
+  window.addEventListener?.("online", () => replies.run("online", 3000, () => void reconnect().catch(() => loading())));
   window.setInterval(() => {
     if (room.controls) deck.pulse();
     else room.probe();
@@ -402,6 +419,6 @@ OBR.onReady(async () => {
   if (room.controls) { publishMix(); deck.pulse(); }
   else {
     requestMix();
-    void sendMusic({ type: "QUERY" });
+
   }
 });

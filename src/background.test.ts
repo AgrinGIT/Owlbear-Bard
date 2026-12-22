@@ -622,6 +622,7 @@ describe("independent soundtrack and effects", () => {
     expect(FakeAudio.instances).toHaveLength(1);
     send({ type: "START", list });
     const snapshot = structuredClone(latest());
+    vi.resetModules();
     await startBackground("PLAYER");
     const count = FakeAudio.instances.length;
     send(snapshot, "guest");
@@ -638,5 +639,41 @@ describe("independent soundtrack and effects", () => {
     send({ ...snapshot, revision: snapshot.revision + 1, current: { ...snapshot.current, paused: true, offset: 8 } }, "host");
     expect(a.paused).toBe(true);
     expect(a.currentTime).toBeCloseTo(8);
+  });
+});
+
+describe("bounded SDK traffic", () => {
+  it("shares replies across joining players and ignores duplicate ready notifications", async () => {
+    await startBackground();
+    await sdk.ready!();
+    expect(sdk.party).toHaveBeenCalledOnce();
+    const peers = Array.from({ length: 30 }, (_, i) => ({ id: "p" + i, role: "PLAYER", connectionId: "client" + i }));
+    sdk.party.mock.calls[0][0](peers);
+    sdk.sendMessage.mockClear();
+    for (const { connectionId } of peers) {
+      for (let i = 0; i < 10; i++) {
+        sdk.handlers[CHANNEL]({ connectionId, data: { type: "REQUEST_STATE" } });
+        sdk.handlers[CHANNEL]({ connectionId, data: { type: "PROBE", id: connectionId } });
+        sdk.handlers[CHANNEL.replace("/sync", "/music")]({ connectionId, data: { type: "QUERY" } });
+      }
+    }
+    vi.advanceTimersByTime(2000);
+    const messages = sdk.sendMessage.mock.calls.map(([, data]) => data);
+    expect(messages.filter(m => m.type === "STATE")).toHaveLength(2);
+    expect(messages.filter(m => m.type === "NOW").length).toBeLessThanOrEqual(4);
+    const replies = messages.filter(m => m.type === "CLOCK");
+    expect(replies).toHaveLength(2);
+    expect(new Set(replies.flatMap(m => m.replies.map((r: { id: string }) => r.id))).size).toBe(30);
+  });
+
+  it("does not broadcast panel refreshes and sends one heartbeat per ten seconds over an hour", async () => {
+    await startBackground();
+    sdk.sendMessage.mockClear();
+    for (let i = 0; i < 100; ++i) sdk.handlers[CHANNEL]({ connectionId: "local", data: { type: "REQUEST_STATE" } });
+    await vi.advanceTimersByTimeAsync(3600000);
+    const remote = sdk.sendMessage.mock.calls.filter(([, , opts]) => opts.destination !== "LOCAL");
+    expect(remote).toHaveLength(360);
+    expect(remote.every(([, data]) => data.type === "NOW")).toBe(true);
+    expect(sdk.sendMessage.mock.calls.length - remote.length).toBeLessThanOrEqual(8);
   });
 });

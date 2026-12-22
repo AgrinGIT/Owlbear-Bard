@@ -4,10 +4,11 @@ import { LOCAL_CHANNEL, syncMessageSize, uploadedSource } from "./model";
 export const issues = ["blocked", "session", "missing", "codec", "network", "loading", "source"] as const;
 export type Issue = typeof issues[number];
 
-export function isHealth(value: unknown): value is { type: "HEALTH"; issue?: Issue; enabled: boolean } {
+export function isHealth(value: unknown): value is { type: "HEALTH"; issue?: Issue; enabled: boolean; offset?: number } {
   if (!value || typeof value !== "object" || syncMessageSize(value) > 256) return false;
   const data = value as Record<string, unknown>;
   return data.type === "HEALTH" && typeof data.enabled === "boolean"
+    && (data.offset === undefined || (typeof data.offset === "number" && Number.isFinite(data.offset)))
     && (data.issue === undefined || issues.includes(data.issue as Issue));
 }
 
@@ -30,8 +31,8 @@ export async function mediaIssue(url: string, code?: number, error?: unknown): P
 let issue: Issue | undefined;
 let enabled = false;
 let generation = 0;
-export function report() {
-  void broadcast(LOCAL_CHANNEL, { type: "HEALTH", issue, enabled }, { destination: "LOCAL" });
+export function report(offset?: number) {
+  void broadcast(LOCAL_CHANNEL, { type: "HEALTH", issue, enabled, offset }, { destination: "LOCAL" });
 }
 export function resetHealth() {
   generation++;

@@ -1,3 +1,4 @@
+import { Pace } from "./pace";
 import { alignAudio, broadcast, Room } from "./room";
 import { failed, loading, playing } from "./health";
 import { LOCAL_CHANNEL, normalizeAudioUrl, publicSong, Playlist, Song, uploadedSource, validLocalMessage } from "./model";
@@ -20,6 +21,7 @@ export class Deck {
   private effects = new Set<Voice>();
   private fading = new Set<Voice>();
   private unlocked = false;
+  private replies = new Pace();
 
   constructor(private room: Room, private master: number) {}
 
@@ -47,6 +49,7 @@ export class Deck {
   // An incoming GM can continue the last public track, never the former GM's private list.
   handover(previous: string | undefined, oldOffset: number) {
     this.revision = 0;
+    this.replies.clear();
     for (const v of this.effects) this.dispose(v);
     if (this.gm && this.now && previous && !this.list) {
       const current = this.now;
@@ -64,7 +67,13 @@ export class Deck {
       this.replace();
     }
     if (this.gm) this.pulse();
-    else if (this.room.leader) void sendMusic({ type: "QUERY" });
+
+  }
+
+  panel() {
+    if (this.gm) this.protectFiles();
+    if (this.revision) void sendMusic({ type: "NOW", revision: this.revision,
+      current: this.now ? publicNow(this.now) : null }, "LOCAL");
   }
 
   pulse() {
@@ -109,9 +118,7 @@ export class Deck {
     const list = this.list;
     const audio = this.voice?.audio;
     switch (command.type) {
-      case "QUERY":
-        this.protectFiles();
-        return this.pulse();
+      case "QUERY": return this.replies.run("query", 1500, () => this.pulse());
       case "TRIGGER": case "LEVEL":
         return this.effect({ type: command.type === "TRIGGER" ? "HIT" : "GAIN", song: command.song });
       case "HALT": this.effect({ type: "SILENCE" }); return this.stop();

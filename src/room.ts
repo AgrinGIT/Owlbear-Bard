@@ -1,3 +1,4 @@
+import { Pace, Requests } from "./pace";
 import OBR from "@owlbear-rodeo/sdk";
 import { CHANNEL, syncMessageSize } from "./model";
 
@@ -23,6 +24,9 @@ export class Room {
   private version = 0;
   private pending?: { id: string; sent: number };
   private sampled = false;
+  private replies = new Map<string, { id: string; at: number }>();
+  private clocks = new Pace();
+  requests = new Requests();
   offset = 0;
   leader?: string;
   changed = (_previous?: string, _offset?: number) => {};
@@ -65,28 +69,45 @@ export class Room {
     this.offset = 0;
     this.pending = undefined;
     this.sampled = false;
+    this.clocks.clear();
+    this.replies.clear();
+    this.requests = new Requests();
     this.changed(previous, offset);
   }
 
   probe() {
     if (!this.leader || this.controls) return;
-    this.pending = { id: crypto.randomUUID(), sent: Date.now() };
-    void broadcast(CHANNEL, { type: "PROBE", id: this.pending.id }, { destination: "REMOTE" });
+    void this.requests.send("probe", 4000, () => {
+      this.pending = { id: crypto.randomUUID(), sent: Date.now() };
+      return broadcast(CHANNEL, { type: "PROBE", id: this.pending.id }, { destination: "REMOTE" });
+    });
   }
 
   // A response is useful only to the peer that generated the one-time probe.
   clock(data: unknown, sender: string, revision: number | null, onSample: (revision: number, initial: boolean) => void) {
     if (!data || typeof data !== "object" || !("type" in data) || (data.type !== "PROBE" && data.type !== "CLOCK")) return false;
-    if (!this.known(sender) || syncMessageSize(data) > 256 || !("id" in data)
-      || typeof data.id !== "string" || !/^[\w-]{1,64}$/.test(data.id)) return true;
-    if (data.type === "PROBE" && this.controls && revision !== null) {
-      void broadcast(CHANNEL, { type: "CLOCK", id: data.id, time: Date.now(), revision }, { destination: "REMOTE" });
+    if (!this.known(sender)) return true;
+    if (data.type === "PROBE") {
+      if (!this.controls || revision === null || syncMessageSize(data) > 256 || !("id" in data)
+        || typeof data.id !== "string" || !/^[\w-]{1,64}$/.test(data.id) || this.replies.size >= 64) return true;
+      this.replies.set(sender, { id: data.id, at: Date.now() });
+      this.clocks.run("reply", 500, () => {
+        const time = Date.now();
+        const replies = [...this.replies.values()].map(({ id, at }) => ({ id, wait: time - at }));
+        this.replies.clear();
+        void this.requests.send("clock", 0, () => broadcast(CHANNEL, { type: "CLOCK", replies, time, revision }, { destination: "REMOTE" }));
+      });
+      return true;
     }
-    if (data.type === "CLOCK" && this.fromLeader(sender) && this.pending?.id === data.id
+    if (!this.pending || !this.fromLeader(sender) || syncMessageSize(data) > 8192) return true;
+    const reply = "replies" in data && Array.isArray(data.replies)
+      ? data.replies.find(entry => entry?.id === this.pending?.id)
+      : "id" in data && data.id === this.pending.id ? { wait: 0 } : null;
+    if (reply && Number.isSafeInteger(reply.wait) && reply.wait >= 0 && reply.wait <= 3000
       && "time" in data && typeof data.time === "number" && Number.isSafeInteger(data.time)
       && "revision" in data && typeof data.revision === "number" && Number.isSafeInteger(data.revision)) {
       const received = Date.now();
-      const rtt = received - this.pending.sent;
+      const rtt = received - this.pending.sent - reply.wait;
       this.pending = undefined;
       if (rtt >= 0 && rtt <= 3000) {
         const sample = data.time - received + rtt / 2;

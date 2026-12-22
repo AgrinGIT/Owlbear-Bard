@@ -1,3 +1,5 @@
+import { Pace } from "./pace";
+const controls = new Pace();
 import { broadcast, Room } from "./room";
 import { Issue, isHealth } from "./health";
 import OBR from "@owlbear-rodeo/sdk";
@@ -50,7 +52,7 @@ let master = { volume: 80, muted: false };
 let audioEnabled = false;
 let previewSceneId: string | null = null;
 let foldersCollapsed = false;
-let masterSendFrame: number | undefined;
+
 let masterRevision = Date.now() * 1000;
 const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
 
@@ -117,7 +119,7 @@ async function persist() {
   render();
 }
 
-async function publish(next: PlaybackState) {
+async function publish(next: PlaybackState, levelOnly = false) {
   if (role !== "GM") return;
   const active = next.active.map(item => ({ ...item, scene: { ...item.scene,
     tracks: item.scene.tracks.filter(track => sourceKind(track) === "audio" && shareable(track.url)),
@@ -139,13 +141,17 @@ async function publish(next: PlaybackState) {
   }
   const previous = playback;
   playback = state;
-  render();
-  if (!await broadcast(CHANNEL, message, { destination: "LOCAL" }) && playback === state) {
-    playback = previous;
-    render();
-    commandFailed();
-    requestState();
-  }
+  const send = async () => {
+    if (playback !== state || role !== "GM") return;
+    if (!await broadcast(CHANNEL, message, { destination: "LOCAL" }) && playback === state) {
+      playback = previous;
+      render();
+      commandFailed();
+      requestState();
+    }
+  };
+  if (levelOnly) controls.run("mix", 180, () => void send());
+  else { render(); await send(); }
 }
 
 function commandFailed() {
@@ -222,9 +228,7 @@ function updateMasterControls() {
 }
 
 function queueMasterSync() {
-  if (masterSendFrame !== undefined) return;
-  masterSendFrame = requestAnimationFrame(() => {
-    masterSendFrame = undefined;
+  controls.run("master", 80, () => {
     const revision = ++masterRevision;
     void sendLocal({ type: "MASTER", ...master, revision });
   });
@@ -371,7 +375,12 @@ function command(message: Command) {
     || ("song" in message && !shareable(message.song.url))) return toast(t("Use a public HTTPS audio URL without private parameters."), true);
   if (!validMessage(message)) return toast(t("Playlist exceeds the 15 KiB message limit."), true);
   if (!audioEnabled && (message.type === "START" || message.type === "TRIGGER")) void enableAudio();
-  void sendMusic(message, "LOCAL")?.then(sent => { if (!sent) commandFailed(); });
+  const send = () => { void sendMusic(message, "LOCAL")?.then(sent => { if (!sent) commandFailed(); }); };
+  if (message.type === "VOLUME" || message.type === "SEEK") {
+    const instance = now?.instance;
+    controls.run(message.type, 180, () => { if (instance && now?.instance === instance) send(); });
+  } else if (message.type === "LEVEL") controls.run("level:" + message.song.id, 180, send);
+  else send();
 }
 
 function wireCollection() {
@@ -477,9 +486,9 @@ function wireGm() {
       if (!scene) return;
       const updatedScene = { ...scene, volume };
       library = { ...library, scenes: library.scenes.map(item => item.id === sceneId ? updatedScene : item) };
-      if (!isPreview) await saveLibrary(library);
+      if (!isPreview) void saveLibrary(library).catch(() => toast(t("Local storage operation failed."), true));
       if (isActive(sceneId)) {
-        await publish({ ...playback, active: playback.active.map(item => item.scene.id === sceneId ? { ...item, scene: updatedScene } : item) });
+        await publish({ ...playback, active: playback.active.map(item => item.scene.id === sceneId ? { ...item, scene: updatedScene } : item) }, true);
       } else if (previewSceneId === sceneId) {
         await sendLocal({ type: "PREVIEW", scene: updatedScene });
       }
@@ -795,9 +804,8 @@ function refreshStatus() {
 }
 
 function requestState() {
-  void broadcast(CHANNEL, { type: "REQUEST_STATE" } satisfies SyncMessage, { destination: "ALL" });
-  void sendMusic({ type: "QUERY" });
-  room.probe();
+  void room.requests.send("panel", 1500, () =>
+    broadcast(CHANNEL, { type: "REQUEST_STATE" } satisfies SyncMessage, { destination: "LOCAL" }));
 }
 
 async function startOwlbear() {
@@ -808,6 +816,7 @@ async function startOwlbear() {
   OBR.broadcast.onMessage(LOCAL_CHANNEL, ({ data, connectionId }) => {
     if (connectionId !== room.self) return;
     if (isHealth(data)) {
+      if (data.offset !== undefined && !room.controls) room.offset = data.offset;
       const changed = audioEnabled !== data.enabled || issue !== data.issue;
       audioEnabled = data.enabled;
       issue = data.issue;
@@ -840,15 +849,13 @@ async function startOwlbear() {
   });
   selectedFolder = library.folders[0]?.id || "";
   OBR.broadcast.onMessage(CHANNEL, ({ data, connectionId }) => {
-    if (room.clock(data, connectionId, null, rev => {
-      if (rev > playback.revision) void broadcast(CHANNEL, { type: "REQUEST_STATE" }, { destination: "REMOTE" });
-    })) return;
-    if (!room.fromLeader(connectionId) || !validSyncMessage(data) || data.type !== "STATE") return;
+    if (!room.leader || (!room.fromLeader(connectionId) && connectionId !== room.self) || !validSyncMessage(data) || data.type !== "STATE") return;
     if (data.state.revision <= playback.revision) return;
     playback = room.controls ? data.state : publicMix(data.state);
     render();
   });
   room.changed = () => {
+    controls.clear();
     role = room.controls ? "GM" : "PLAYER";
     section = "Scenes";
     document.querySelectorAll("dialog").forEach(dialog => dialog.close());
@@ -864,9 +871,9 @@ async function startOwlbear() {
   window.addEventListener("online", () => void room.refresh().then(requestState).catch(refreshStatus));
   window.setInterval(() => {
     refreshStatus();
-    void room.refresh().catch(refreshStatus);
-    if (!lastSnapshot || Date.now() - lastSnapshot > 25000) requestState();
-    else room.probe();
+    if (!lastSnapshot || Date.now() - lastSnapshot > 25000) {
+      void room.refresh().then(requestState).catch(refreshStatus);
+    }
   }, 15000);
   render();
   setMaster(master.volume, master.muted);
@@ -882,7 +889,12 @@ if (isPreview) {
   ];
   render();
 } else {
-  OBR.onReady(() => void startOwlbear().catch(() => {
-    app.textContent = t("Connection failed. Reopen Owlbear Bard.");
-  }));
+  let started = false;
+  OBR.onReady(() => {
+    if (started) return;
+    started = true;
+    void startOwlbear().catch(() => {
+      app.textContent = t("Connection failed. Reopen Owlbear Bard.");
+    });
+  });
 }

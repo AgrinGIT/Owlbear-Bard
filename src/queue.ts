@@ -107,7 +107,7 @@ export function listenMusic(room: Room, receive: (event: Event) => void,
     }
     if (data.type === "QUERY") { if (room.controls) control?.(data); return; }
     if (data.type === "NOW") {
-      if (room.fromLeader(connectionId)) receive(data);
+      if (room.fromLeader(connectionId) || (!control && connectionId === room.self && room.leader)) receive(data);
       return;
     }
     if (!("serial" in data) || !nonnegative(data.serial) || !Number.isSafeInteger(data.serial)) return;

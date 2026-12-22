@@ -1,3 +1,4 @@
+import { Pace, Requests } from "./pace";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { alignAudio, broadcast, elect, Room } from "./room";
 import { isHealth, mediaIssue } from "./health";
@@ -55,6 +56,7 @@ describe("room clock and membership", () => {
     room.clock(reply, "host", 0, sample);
     expect(room.now()).toBe(12200);
     room.clock(reply, "host", 0, sample);
+    vi.advanceTimersByTime(4000);
     room.probe();
     vi.advanceTimersByTime(4000);
     room.clock({ ...reply, id: send.mock.calls.at(-1)![1].id }, "host", 0, sample);
@@ -136,4 +138,33 @@ describe("local playback diagnostics", () => {
     expect(isHealth({ type: "HEALTH", issue: url, enabled: true })).toBe(false);
     expect(isHealth({ type: "HEALTH", issue: "session", enabled: true })).toBe(true);
   });
+});
+
+it("coalesces rapid slider changes without losing the last value or replaying across roles", () => {
+  vi.useFakeTimers();
+  const pace = new Pace();
+  const send = vi.fn();
+  for (let i = 0; i < 1000; i++) {
+    for (const key of ["SEEK", "VOLUME"]) pace.run(key, 180, () => send(key, i));
+    vi.advanceTimersByTime(1);
+  }
+  vi.advanceTimersByTime(180);
+  expect(send).toHaveBeenCalledTimes(14);
+  expect(send).toHaveBeenCalledWith("SEEK", 999);
+  expect(send).toHaveBeenCalledWith("VOLUME", 999);
+  pace.run("SEEK", 180, () => send("stale"));
+  pace.clear();
+  vi.advanceTimersByTime(200);
+  expect(send).not.toHaveBeenCalledWith("stale");
+});
+
+it("backs off repeated failed requests and suppresses duplicates", async () => {
+  vi.useFakeTimers();
+  const requests = new Requests();
+  const send = vi.fn(async () => false);
+  for (let i = 0; i < 100; i++) {
+    await requests.send("sync", 1000, send);
+    vi.advanceTimersByTime(100);
+  }
+  expect(send).toHaveBeenCalledTimes(3);
 });
