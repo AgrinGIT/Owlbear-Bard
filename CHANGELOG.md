@@ -2,6 +2,10 @@
 
 ## Owlbear Bard — Unreleased
 
+- Prepared a separate private R2 Worker with SQLite-backed quota reservations, scoped invitations, durable sessions and request limits.
+- Added bilingual access management, storage warnings, restricted v1 export fields and a resumable transfer from the local catalog.
+- Added local cloud integration checks, a dry-run build and a manual update workflow for an existing deployment.
+
 - Added a compact bilingual mixer, independent live layer controls and quick effect pads.
 - Added private saved links, folders, search, filtering, v1 backups and a manually opened visible YouTube viewer.
 - Reduced SDK traffic with local panel snapshots, grouped clock replies, request backoff and slider coalescing.

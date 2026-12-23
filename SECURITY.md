@@ -5,8 +5,8 @@ Please report vulnerabilities privately to the maintainers of [AgrinGIT/Owlbear-
 ## Data boundaries
 
 - Scene definitions are stored in the browser. Exported backups contain URLs and local media references. Treat them as sensitive.
-- Active scene data, including URLs, is sent to the room even in **Only me** mode. This mode controls playback. It offers no confidentiality.
-- Each listener loads media directly from the source. Use trusted HTTPS hosts. The current schema accepts HTTP(S) URLs without embedded usernames or passwords.
-- Message validation checks structure and size. It does not authenticate the sender as GM. Do not authorize storage access based on client role or channel name.
-- The music API requires the local emulator. One instance serves one library. The owner code allows changes. The listener code allows reading any known file in this library. Scope is independent of room membership. Use separate browser profiles and only trusted local test data.
-- Stop the server to invalidate access codes and sessions. Never publish the emulator, the access file, .wrangler data or codes. Keep secrets out of client code, Vite variables, backups and logs.
+- The coordinator checks SDK connection identifiers and current role for room commands. The private scene mix stays local. Public playback still reveals playable URLs to the audience. Never use private credentials in URLs, titles or filenames.
+- The loopback emulator grants its listener code access to any known file. Restarting invalidates those temporary codes. Do not expose the emulator, its access file or its storage.
+- Cloud file access is independent of room roles. Use a private R2 bucket with exactly one installation. Give each listener a separate invitation scoped to selected objects. Revoke it when they leave. A listener can retain received bytes. Possession of an unused invitation grants access.
+- Keep owner codes, digests, cookies, invitations and API tokens out of source control, exported libraries, logs, support reports and Vite variables. Rotate a compromised credential promptly. Follow the [owner guide](docs/cloud.md) for revocation and recovery.
+- Use separate browser profiles for separate owners. Signing out of cloud audio does not clear personal browser libraries or local exports. Do not share unencrypted backups.

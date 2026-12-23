@@ -20,3 +20,6 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm audit --audit-level=high
+      - run: npm run cloud:check
+        env:
+          WRANGLER_SEND_METRICS: "false"
