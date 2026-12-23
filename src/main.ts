@@ -14,7 +14,7 @@ import { bilingual as bi, initLanguage, language, setLanguage, t } from "./i18n"
 import { Command, listenMusic, NowPlaying, sendMusic, validMessage } from "./queue";
 import { mixerRows, quickEffects, esc, collectionView, editor, transport, wireTransport } from "./panel";
 import {
-  adjustTrack, CHANNEL, LOCAL_CHANNEL, MASTER_KEY, LIBRARY_LIMITS, Folder, Playlist, Song, migrateLibrary, LocalMessage, PlaybackState,
+  adjustTrack, CHANNEL, LOCAL_CHANNEL, MASTER_KEY, libraryBackup, LIBRARY_LIMITS, Folder, Playlist, Song, migrateLibrary, LocalMessage, PlaybackState,
   detectSource, uploadedSource, validLibrary,
   Scene, SourceKind, SyncMessage, Track, emptyState, normalizeAudioUrl, starterLibrary, validLocalMessage, validScene, validSourceUrl, validSyncMessage, publicMix, shareable, sourceKind,
 } from "./model";
@@ -824,7 +824,10 @@ function openDeleteAllDialog() {
 }
 
 function exportLibrary() {
-  const blob = new Blob([JSON.stringify(library, null, 2)], { type: "application/json" });
+  if (role !== "GM") return;
+  const backup = libraryBackup(library);
+  if (!backup) return toast(t("Backup blocked. Replace legacy URLs with private parameters or fragments."), true);
+  const blob = new Blob([backup], { type: "application/json" });
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob); link.download = `owlbear-bard-${new Date().toISOString().slice(0, 10)}.obard`;
   link.click(); URL.revokeObjectURL(link.href); toast(t("Backup saved"));

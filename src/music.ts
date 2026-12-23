@@ -16,7 +16,8 @@ export function filterSongs(items: Song[], query: string, folder: string, key: s
 }
 
 type Song = { addedAt: number; id: string; name: string; folder: string; format: string; size: number };
-type Catalog = { items: Song[]; used: number; limits: { total: number; file: number; count: number } };
+type Grant = { id: string; label: string; expires: number; claimed: number };
+type Catalog = { warning?: boolean; reserved?: number; items: Song[]; used: number; limits: { total: number; file: number; count: number } };
 type Options = {
   manager: boolean;
   preview: (url: string, name: string, done: (failed: boolean) => void) => boolean;
@@ -41,7 +42,9 @@ async function api<T>(path: string, method = "GET", headers = {}): Promise<T> {
     throw new Error(t("Start npm run dev:r2 and open the extension on port 8787."));
   }
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || t("Music service unavailable."));
+  if (!response.ok) throw Object.assign(new Error(data.error || t("Music service unavailable.")), {
+    cloud: data.cloud === true, status: response.status,
+  });
   return data;
 }
 
@@ -76,7 +79,9 @@ export function openMusic(options: Options) {
       <input type="password" aria-label="${t("Access code")}" placeholder="${t("Access code")}" autocomplete="off">
       <button class="primary">${t("Connect")}</button>
     </div>
+    <button class="disconnect secondary" hidden>${t("Sign out of cloud audio")}</button>
     <div class="catalog" hidden>
+      <p class="budget failed" role="alert" hidden></p>
       <div class="music-tools">
         <select aria-label="${t("Filter folder")}"></select>
         <input class="destination" list="music-folders" maxlength="40" placeholder="${t("Upload folder")}" aria-label="${t("Upload folder")}">
@@ -97,6 +102,18 @@ export function openMusic(options: Options) {
         <button class="primary apply-move">${t("Move")}</button>
         <button class="secondary cancel-move">${t("Cancel")}</button>
       </div>
+      <details class="grants" hidden>
+        <summary>${t("Listener access")}</summary>
+        <p>${t("Select tracks, then create a separate invitation for each listener.")}</p>
+        <div class="music-tools">
+          <input maxlength="40" aria-label="${t("Listener name")}" placeholder="${t("Listener name")}">
+          <button class="primary invite" disabled>${t("Invite")}</button>
+        </div>
+        <label class="issued" hidden>${t("Send privately. Single use within 24 hours. Access lasts 30 days.")}
+          <input readonly autocomplete="off">
+        </label>
+        <div class="listeners"></div>
+      </details>
       <div class="songs"></div>
     </div>
   </section>`;
@@ -113,6 +130,12 @@ export function openMusic(options: Options) {
   const drop = get<HTMLButtonElement>(".drop");
   const close = get<HTMLButtonElement>(".dialog-x");
   const queue = get(".queue");
+  const grants = get<HTMLDetailsElement>(".grants");
+  const invite = get<HTMLButtonElement>(".invite");
+  const label = get<HTMLInputElement>(".grants input");
+  const issued = get<HTMLInputElement>(".issued input");
+  const logout = get<HTMLButtonElement>(".disconnect");
+  let cloud = false;
   let data: Catalog;
   let busy = false;
   close.onclick = () => dialog.close();
@@ -137,6 +160,7 @@ export function openMusic(options: Options) {
   dialog.onclose = () => {
     stop();
     for (const release of probes.values()) release();
+    issued.value = code.value = "";
     dialog.remove();
   };
   window.addEventListener("pagehide", stop, { once: true });
@@ -189,6 +213,7 @@ export function openMusic(options: Options) {
     all.checked = count > 0 && count === get(".songs").children.length;
     all.indeterminate = count > 0 && !all.checked;
     move.disabled = erase.disabled = !count;
+    invite.disabled = !count || !label.value.trim();
     if (!count) moveFields.hidden = true;
     get(".count").textContent = String(count);
   }
@@ -311,6 +336,51 @@ export function openMusic(options: Options) {
     selection();
   }
 
+  const clearInvite = () => { issued.value = ""; get(".issued").hidden = true; };
+  issued.onclick = () => issued.select();
+  label.oninput = selection;
+  async function showListeners() {
+    const listeners = get(".listeners");
+    const rows = await api<Grant[]>("invites");
+    listeners.replaceChildren();
+    for (const row of rows) {
+      const line = document.createElement("div");
+      const revoke = document.createElement("button");
+      revoke.className = "danger-text";
+      revoke.textContent = t("Revoke");
+      revoke.onclick = () => {
+        if (!confirm(t("Revoke access?") + " " + row.label)) return;
+        void run(async () => { clearInvite(); await api("invites/" + row.id, "DELETE"); });
+      };
+      const expiry = new Date(row.expires * 1000).toLocaleString(language);
+      line.append(row.label + " · " + t(row.claimed ? "Active until" : "Claim by") + " " + expiry, revoke);
+      listeners.append(line);
+    }
+  }
+  grants.ontoggle = () => {
+    if (!grants.open) clearInvite();
+    else void showListeners().catch(error => { status.textContent = message(error); });
+  };
+  invite.onclick = () => void run(async () => {
+    clearInvite();
+    const result = await api<{code: string}>("invites", "POST", {
+      "X-Files": [...selected].join(","), "X-Label": encodeURIComponent(label.value.trim()),
+    });
+    label.value = "";
+    issued.value = result.code;
+    get(".issued").hidden = false;
+    issued.select();
+  });
+  logout.onclick = async () => {
+    if (busy || !confirm(t("Sign out of cloud audio? A listener will need a new invitation."))) return;
+    logout.disabled = true;
+    try {
+      await api("session", "DELETE");
+      dialog.close();
+    } catch (error) { status.textContent = message(error); }
+    finally { logout.disabled = false; }
+  };
+
   async function refresh() {
     data = await api<Catalog>("music");
     const folders = [...new Set(data.items.map(item => item.folder).filter(Boolean))].sort();
@@ -318,7 +388,13 @@ export function openMusic(options: Options) {
     filter.replaceChildren(new Option(t("All folders"), ""), ...folders.map(f => new Option(f, f)));
     if (folders.includes(previous)) filter.value = previous;
     get("datalist").replaceChildren(...folders.map(f => new Option(f, f)));
-    status.textContent = `${bi("Local R2", "Локальный R2")} · ${data.items.length}/${data.limits.count} · ${sizeLabel(data.used)} / ${sizeLabel(data.limits.total)} · ${bi("Files persist after closing.", "Файлы сохраняются после закрытия.")}`;
+    status.textContent = `${cloud ? t("Cloud R2") : bi("Local R2", "Локальный R2")} · ${data.items.length}/${data.limits.count} · ${sizeLabel(data.used)} / ${sizeLabel(data.limits.total)} · ${bi("Files persist after closing.", "Файлы сохраняются после закрытия.")}`;
+    const budget = get(".budget");
+    budget.hidden = !data.warning && !data.reserved;
+    budget.textContent = [data.warning && t("Storage or file count has reached 80% of a limit."),
+      data.reserved && t("Upload pending. Retry with the same file.")].filter(Boolean).join(" ");
+    grants.hidden = !cloud;
+    if (cloud && grants.open) await showListeners();
     pending.splice(0, pending.length, ...data.items);
     measure();
     selected.clear();
@@ -328,13 +404,13 @@ export function openMusic(options: Options) {
 
   async function run(task: () => Promise<unknown>) {
     if (busy) return;
-    busy = close.disabled = catalog.inert = true;
+    busy = close.disabled = logout.disabled = catalog.inert = true;
     try { await task(); await refresh(); }
     catch (error) {
       try { await refresh(); } catch { /* keep original error */ }
       status.textContent = message(error);
     }
-    finally { busy = close.disabled = catalog.inert = false; }
+    finally { busy = close.disabled = logout.disabled = catalog.inert = false; }
   }
 
   function add(files: File[]) {
@@ -382,7 +458,9 @@ export function openMusic(options: Options) {
         code.value = "";
         await api("session", "POST", { "X-Code": value });
       }
-      const session = await api<{owner: boolean}>("session");
+      const session = await api<{owner: boolean; cloud?: boolean}>("session");
+      cloud = !!session.cloud;
+      logout.hidden = !cloud;
       if (options.manager && !session.owner) throw new Error(t("Owner access required."));
       access.hidden = true;
       if (login) options.authorized();
@@ -390,7 +468,10 @@ export function openMusic(options: Options) {
       else status.textContent = t("Connected. Enable audio to hear uploaded tracks.");
     } catch (error) {
       access.hidden = false;
-      status.textContent = message(error) + " " + t(options.manager ? "Paste the value after Owner in the current access.txt." : "Paste the value after Listener in the current access.txt.");
+      if (error instanceof Error && "cloud" in error && error.cloud) cloud = true;
+      const hint = cloud ? t(options.manager ? "Use your private owner code." : "Use the single-use invitation from your host.")
+        : t(options.manager ? "Paste the value after Owner in the current access.txt." : "Paste the value after Listener in the current access.txt.");
+      status.textContent = message(error) + " " + (cloud || location.hostname === "localhost" || location.hostname === "127.0.0.1" ? hint : "");
       code.focus();
     } finally { button.disabled = false; }
   }

@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { embedUrl, filterLinks } from "./links";
 import { parseImportedLibrary } from "./importer";
-import { migrateLibrary, savedUrl, shareable, starterLibrary, validLibrary } from "./model";
+import { libraryBackup, migrateLibrary, savedUrl, shareable, starterLibrary, validLibrary } from "./model";
 
 vi.mock("@owlbear-rodeo/sdk", () => ({ default: {} }));
 
@@ -53,4 +53,18 @@ it("searches by title, filters folders and sorts by date and title without mutat
   expect(filterLinks(links, "", "", "date")).toEqual([next, link]);
   expect(filterLinks(links, "", "", "name")).toEqual([next, link]);
   expect(links[0]).toBe(link);
+});
+
+it("exports only v1 library fields, preserves R2 paths and blocks legacy secret parameters", () => {
+  const library = migrateLibrary(starterLibrary());
+  library.links.push(link, { ...link, id: "video", url: video });
+  const track = { id: "rain", name: "Rain", volume: 50, url: "/api/music/" + "a".repeat(64) };
+  library.effects.push(track);
+  const expected = JSON.parse(JSON.stringify(library));
+  Object.assign(track, { session: "private", grant: "private" });
+  Object.assign(library, { code: "private" });
+  expect(JSON.parse(libraryBackup(library)!)).toEqual(expected);
+  track.url = "https://audio.example/rain.mp3?auth=private";
+  expect(libraryBackup(library)).toBeNull();
+  expect(track.url).toContain("auth=private");
 });

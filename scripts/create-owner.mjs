@@ -13,5 +13,6 @@ const code = randomBytes(32).toString("hex");
 const digest = createHash("sha256").update(code).digest("hex");
 const options = { mode: 0o600, flag: "wx" };
 await writeFile(join(folder, "owner.txt"), code, options);
-await writeFile(join(folder, "BARD_OWNERS.json"), JSON.stringify([{ user, library, digest }]), options);
+const BARD_OWNERS = JSON.stringify([{ user, library, digest }]);
+await writeFile(join(folder, "BARD_OWNERS.json"), JSON.stringify({ BARD_OWNERS }), options);
 console.log("Private files (move to secure storage, then remove temporary copies):", folder);

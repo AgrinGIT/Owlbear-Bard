@@ -1,3 +1,4 @@
+import { migrate } from "./migrate-audio.mjs";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -11,7 +12,7 @@ assert.deepEqual(config.migrations[0].new_sqlite_classes, ["BardControl"]);
 const digest = value => createHash("sha256").update(value).digest("hex");
 const codes = Array.from({ length: 3 }, () => randomBytes(32).toString("hex"));
 const owners = codes.map((code, i) => ({ user: i < 2 ? "one" : "two", library: "lib" + i, digest: digest(code) }));
-const origin = "https://bard.test";
+const origin = "https://owlbear-bard.emulated.workers.dev";
 // Minimal mono PCM. Vary a sample to produce distinct content IDs.
 function wav(value) {
   const bytes = Buffer.from("524946462600000057415645666d74201000000001000100401f0000401f00000100080064617461020000000000", "hex");
@@ -19,10 +20,10 @@ function wav(value) {
   return bytes;
 }
 const size = wav(0).length;
-function emulator(bindings, bucket = true) {
+function options(bindings, bucket = true) {
   const rate = config.ratelimits[0];
   const control = config.durable_objects.bindings[0];
-  return new Miniflare({
+  return {
     ...convertV4MiniflareOptions({
       modules: [config.main, "cloud-catalog.mjs", "worker.mjs", "music-api.mjs", "audio-format.mjs"]
         .map(path => ({ type: "ESModule", path })),
@@ -33,8 +34,9 @@ function emulator(bindings, bucket = true) {
       assets: { directory: config.assets.directory, binding: config.assets.binding,
         routerConfig: { has_user_worker: true, invoke_user_worker_ahead_of_assets: true } },
     }), logRequests: false,
-  });
+  };
 }
+const emulator = (...args) => new Miniflare(options(...args));
 
 let mf;
 async function api(expected, path, cookie = "", method = "GET", headers = {}, body) {
@@ -143,3 +145,53 @@ try {
   await auth(codes[0], 503);
   console.log("Cloud OK: fail closed without secret, failed R2 write remains charged exactly once");
 } finally { await mf.dispose(); }
+
+// Use independent Miniflare instances for the legacy loopback API and the cloud API.
+const localBindings = Object.fromEntries(["OWNER", "LISTENER", "OWNER_SESSION", "LISTENER_SESSION"]
+  .map(key => [key, randomBytes(16).toString("hex")]));
+const local = new Miniflare({
+  ...convertV4MiniflareOptions({
+    modules: ["worker.mjs", "music-api.mjs", "audio-format.mjs"].map(path => ({ type: "ESModule", path })),
+    compatibilityDate: config.compatibility_date, host: "127.0.0.1", port: 0, cf: false,
+    bindings: localBindings, r2Buckets: ["AUDIO"],
+  }), logRequests: false,
+});
+mf = emulator(bindings);
+try {
+  const loopback = "http://localhost:8787";
+  const send = (url, init) => {
+    assert.equal(init.redirect, "error");
+    const host = new URL(url).origin;
+    assert.ok(host === origin || host === loopback);
+    return (host === origin ? mf : local).dispatchFetch(url, init);
+  };
+  const start = await local.dispatchFetch(loopback + "/api/session", {
+    method: "POST", headers: { "X-Bard": "1", "X-Code": localBindings.OWNER },
+  });
+  const result = await local.dispatchFetch(loopback + "/api/music", {
+    method: "POST", body: wav(5), headers: {
+      ...fields, "X-Bard": "1", "X-Name": encodeURIComponent("Дождь"),
+      Cookie: start.headers.get("set-cookie").split(";")[0],
+    },
+  });
+  assert.equal(result.status, 201);
+  const copy = target => migrate(localBindings.OWNER, target, send);
+  await assert.rejects(copy({ origin: "http://untrusted.test", code: codes[0] }), /Check Worker/);
+  assert.deepEqual(await copy(), { files: 1, bytes: size });
+  const target = { origin, code: codes[0] };
+  assert.deepEqual(await copy(target), { copied: 1, skipped: 0 });
+  assert.deepEqual(await copy(target), { copied: 0, skipped: 1 });
+  const owner = cookie(await auth(codes[0]));
+  const [item] = (await catalog(owner)).items;
+  assert.equal(item.name, "Дождь");
+  assert.equal(item.folder, "Rain");
+  assert.equal(item.id, digest(wav(5)));
+  await mf.setOptions(options({ ...bindings, BUILD_REVISION: "next" }));
+  assert.deepEqual(Buffer.from(await (await api(200, "music/" + item.id, owner)).arrayBuffer()), wav(5));
+  await mf.setOptions(options({ ...bindings, BARD_OWNERS: JSON.stringify(owners.slice(1)) }));
+  await api(401, "music", owner);
+  console.log("Cloud OK: local migration, metadata, idempotence, session across reload, owner rotation");
+} finally {
+  await local.dispose();
+  await mf.dispose();
+}

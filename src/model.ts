@@ -92,6 +92,35 @@ export interface Library {
   scenes: Scene[];
 }
 
+// Build the v1 backup explicitly. Legacy objects may have additional private fields.
+export function libraryBackup(library: Collection): string | null {
+  function safe(url: string) {
+    if (shareable(url)) return true;
+    if (!validSourceUrl(url)) return false;
+    const value = new URL(url);
+    return (!value.search && !value.hash) || savedUrl(url) === url;
+  }
+  const tracks = [...library.scenes, ...library.playlists].flatMap(list => list.tracks);
+  if (![...tracks, ...library.effects, ...library.links].every(item => safe(item.url))) return null;
+  const song = ({ id, name, url, volume }: Song) => ({ id, name, url, volume });
+  const backup: Collection = {
+    version: 1,
+    folders: library.folders.map(({ id, name, color, icon }) => ({ id, name, color, icon })),
+    scenes: library.scenes.map(({ id, folderId, name, icon, color, volume, fadeIn, fadeOut, tracks }) => ({
+      id, folderId, name, icon, color, volume, fadeIn, fadeOut,
+      tracks: tracks.map(track => ({
+        ...song(track), kind: track.kind, muted: track.muted, loop: track.loop,
+        delayMin: track.delayMin, delayMax: track.delayMax,
+      })),
+    })),
+    playlists: library.playlists.map(({ id, name, shuffle, repeat, tracks }) =>
+      ({ id, name, shuffle, repeat, tracks: tracks.map(song) })),
+    effects: library.effects.map(song),
+    links: library.links.map(({ id, name, url, folder, addedAt }) => ({ id, name, url, folder, addedAt })),
+  };
+  return JSON.stringify(backup, null, 2);
+}
+
 export interface ActiveScene {
   scene: Scene;
   startedAt: number;

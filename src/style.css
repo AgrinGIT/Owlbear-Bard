@@ -1309,6 +1309,13 @@ button:disabled { cursor: default; opacity: .5; }
 .entry button, .tile button:not(.start) { font-size: 16px; }
 .music .filters { margin-top: 10px; }
 .music .move-fields[hidden] { display: none; }
+.music .grants { margin-block: 10px; font-size: 12px; color: #dfceff; }
+.music .grants summary { cursor: pointer; padding-block: 6px; font-weight: 600; }
+.music .issued:not([hidden]) { display: grid; gap: 6px; margin-top: 10px; }
+.music .issued input { width: 100%; font-family: monospace; }
+.music .listeners > div { display: flex; gap: 8px; justify-content: space-between; align-items: center; overflow-wrap: anywhere; }
+.music .disconnect:not([hidden]) { margin-bottom: 10px; }
+.music [hidden] { display: none; }
 .music .move-fields { margin-bottom: 8px; }
 .music .bulk { gap: 7px; margin: 6px 0; color: #b2a2cb; }
 .music .song { grid-template-columns: auto minmax(0,1.3fr) minmax(0,1fr) repeat(5,auto); gap: 6px; }
