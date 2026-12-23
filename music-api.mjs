@@ -34,7 +34,7 @@ function metadata(request) {
   } catch { return null; }
 }
 
-async function upload(request, bucket, fields) {
+export async function readAudio(request) {
   const length = Number(request.headers.get("Content-Length"));
   if (!Number.isSafeInteger(length) || length <= 0 || length > limits.file) return error(413, "Choose a non-empty file up to 25 MiB.");
   const format = request.headers.get("X-Format");
@@ -52,9 +52,18 @@ async function upload(request, bucket, fields) {
   if (!contentType) return error(415, "Invalid or unsupported audio for this file extension.");
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
   const id = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
+  return { data, format, contentType, id };
+}
+
+export { limits, json, error, metadata, stream };
+
+async function upload(request, bucket, fields) {
+  const audio = await readAudio(request);
+  if (audio instanceof Response) return audio;
+  const { data, format, contentType, id } = audio;
   const { items, used } = await catalog(bucket);
   if (items.some(item => item.id === id)) return json({ id, duplicate: true });
-  if (items.length >= limits.count || used + length > limits.total) return error(409, "Music library quota reached.");
+  if (items.length >= limits.count || used + data.length > limits.total) return error(409, "Music library quota reached.");
   await bucket.put("music/" + id, data, { httpMetadata: { contentType }, customMetadata: { ...fields, format, addedAt: String(Date.now()) } });
   return json({ id }, 201);
 }

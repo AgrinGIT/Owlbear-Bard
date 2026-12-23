@@ -20,7 +20,10 @@
     "build": "tsc && vite build --configLoader runner",
     "preview": "vite preview",
     "test": "vitest run",
-    "check": "npm run test && npm run build"
+    "check": "npm run test && npm run build && npm run test:cloud",
+    "test:cloud": "node scripts/check-cloud.mjs",
+    "cloud:check": "npm run build && wrangler deploy --config wrangler.cloud.jsonc --dry-run --outdir .wrangler/verify",
+    "cloud:owner": "node scripts/create-owner.mjs"
   },
   "dependencies": {
     "@owlbear-rodeo/sdk": "^3.1.0",
@@ -31,6 +34,7 @@
     "miniflare": "5.20261210.0",
     "typescript": "^5.7.2",
     "vite": "^6.4.6",
-    "vitest": "^5.0.4"
+    "vitest": "^5.0.4",
+    "wrangler": "4.177.0"
   }
 }

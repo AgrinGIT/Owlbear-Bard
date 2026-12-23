@@ -7,6 +7,9 @@ release/
 *.zip
 *.aforge
 *.obard
+owner.txt
+BARD_OWNERS.json
+access.txt
 .dev.vars
 .dev.vars.*
 

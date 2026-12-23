@@ -1,0 +1,23 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "owlbear-bard",
+  "compatibility_date": "2026-08-22",
+  "main": "cloud-worker.mjs",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "secrets": { "required": ["BARD_OWNERS"] },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "r2_buckets": [{ "binding": "AUDIO", "bucket_name": "owlbear-bard-audio" }],
+  "durable_objects": {
+    "bindings": [{ "name": "CONTROL", "class_name": "BardControl" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BardControl"] }],
+  "ratelimits": [
+    { "name": "BURST", "namespace_id": "1005", "simple": { "limit": 360, "period": 60 } }
+  ]
+}

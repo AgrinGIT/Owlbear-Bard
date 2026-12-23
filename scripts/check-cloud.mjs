@@ -1,0 +1,145 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+
+const config = JSON.parse(await readFile("wrangler.cloud.jsonc", "utf8"));
+assert.equal(config.preview_urls, false);
+assert.equal(config.assets.run_worker_first, true);
+assert.deepEqual(config.secrets.required, ["BARD_OWNERS"]);
+assert.deepEqual(config.migrations[0].new_sqlite_classes, ["BardControl"]);
+const digest = value => createHash("sha256").update(value).digest("hex");
+const codes = Array.from({ length: 3 }, () => randomBytes(32).toString("hex"));
+const owners = codes.map((code, i) => ({ user: i < 2 ? "one" : "two", library: "lib" + i, digest: digest(code) }));
+const origin = "https://bard.test";
+// Minimal mono PCM. Vary a sample to produce distinct content IDs.
+function wav(value) {
+  const bytes = Buffer.from("524946462600000057415645666d74201000000001000100401f0000401f00000100080064617461020000000000", "hex");
+  bytes[44] = value;
+  return bytes;
+}
+const size = wav(0).length;
+function emulator(bindings, bucket = true) {
+  const rate = config.ratelimits[0];
+  const control = config.durable_objects.bindings[0];
+  return new Miniflare({
+    ...convertV4MiniflareOptions({
+      modules: [config.main, "cloud-catalog.mjs", "worker.mjs", "music-api.mjs", "audio-format.mjs"]
+        .map(path => ({ type: "ESModule", path })),
+      compatibilityDate: config.compatibility_date, host: "127.0.0.1", port: 0, cf: false,
+      bindings, r2Buckets: bucket ? [config.r2_buckets[0].binding] : [],
+      durableObjects: { [control.name]: { className: control.class_name, useSQLite: true } },
+      ratelimits: { [rate.name]: { namespace_id: rate.namespace_id, simple: rate.simple } },
+      assets: { directory: config.assets.directory, binding: config.assets.binding,
+        routerConfig: { has_user_worker: true, invoke_user_worker_ahead_of_assets: true } },
+    }), logRequests: false,
+  });
+}
+
+let mf;
+async function api(expected, path, cookie = "", method = "GET", headers = {}, body) {
+  const response = await mf.dispatchFetch(origin + "/api/" + path, {
+    method, body, headers: { Origin: origin, Cookie: cookie, "X-Bard": "1", ...headers },
+  });
+  assert.ok([expected].flat().includes(response.status), `${method} ${path} -> ${response.status}, expected ${expected}`);
+  assert.equal(response.headers.get("access-control-allow-origin"), null);
+  assert.match(response.headers.get("cache-control"), /no-store/);
+  return response;
+}
+const auth = (code, expected = 200) => api(expected, "session", "", "POST", { "X-Code": code });
+function cookie(result) {
+  const value = result.headers.get("set-cookie");
+  for (const flag of ["Secure", "HttpOnly", "Partitioned", "Path=/", "SameSite=None", "Max-Age=2592000"])
+    assert.ok(value.includes(flag));
+  return value.split(";")[0];
+}
+const fields = { "X-Format": "wav", "X-Name": "Track", "X-Folder": "Rain" };
+const upload = (who, n, expected = 201) => api(expected, "music", who, "POST", fields, wav(n));
+const catalog = async who => (await api(200, "music", who)).json();
+const invite = async (who, file) => (await api(201, "invites", who, "POST",
+  { "X-Files": file, "X-Label": encodeURIComponent("Друг") })).json();
+const bindings = {
+  BARD_OWNERS: JSON.stringify(owners), BARD_BYTES_LIBRARY: size * 2,
+  BARD_BYTES_USER: size * 3, BARD_BYTES_INSTALLATION: size * 4,
+};
+mf = emulator(bindings);
+try {
+  const manifest = await mf.dispatchFetch(origin + "/manifest.json");
+  assert.equal((await manifest.json()).name, "Owlbear Bard");
+  await api(401, "music", "", "GET", { "X-Role": "GM", "X-Room": "lib0" });
+  await api(403, "session", "", "POST", { Origin: "https://outside.test" });
+  await api(403, "session", "", "POST", { "X-Bard": "" });
+  await auth("invalid", 401);
+  const [a, b, c] = await Promise.all(codes.map(async code => cookie(await auth(code))));
+  await api(415, "music", a, "POST", fields, Buffer.from("not audio"));
+  await api(413, "music", a, "POST", fields);
+  const id = digest(wav(1)), track = "music/" + id;
+  assert.equal((await (await upload(a, 1)).json()).id, id);
+  assert.equal((await (await upload(a, 1, 200)).json()).duplicate, true);
+  assert.equal((await catalog(a)).used, size);
+  assert.equal((await catalog(b)).items.length, 0);
+  await api(404, track, b);
+  await api(404, track, b, "DELETE");
+  await api(404, "invites", b, "POST", { "X-Files": id, "X-Label": "test" });
+  await api(200, track, a, "PATCH", { ...fields, "X-Name": "Renamed" });
+  assert.equal((await catalog(a)).items[0].name, "Renamed");
+  const { code } = await invite(a, id);
+  const attempts = await Promise.all([auth(code, [200, 401]), auth(code, [200, 401])]);
+  assert.deepEqual(attempts.map(r => r.status).sort(), [200, 401]);
+  const listener = cookie(attempts.find(r => r.ok));
+  await api(403, "music", listener);
+  await api(403, "invites", listener);
+  await upload(listener, 2, 403);
+  for (const method of ["PATCH", "DELETE"]) await api(403, track, listener, method, fields);
+  const partial = await api(206, track, listener, "GET", { Range: "bytes=2-5" });
+  assert.equal(partial.headers.get("content-range"), "bytes 2-5/" + size);
+  assert.deepEqual(Buffer.from(await partial.arrayBuffer()), wav(1).subarray(2, 6));
+  await api(416, track, listener, "GET", { Range: "bytes=999-" });
+  assert.equal((await api(200, track, listener, "HEAD")).headers.get("content-length"), String(size));
+  console.log("Cloud OK: manifest, sessions, origin, isolation, formats, deduplication, invitation race, ACL, Range");
+
+  const results = await Promise.all([2, 3, 4].map(n => upload(a, n, [201, 409])));
+  assert.equal(results.filter(result => result.ok).length, 1);
+  const full = await catalog(a);
+  assert.equal(full.used, size * 2);
+  assert.equal(full.warning, true);
+  await api(404, "music/" + full.items.find(item => item.id !== id).id, listener);
+  await upload(a, 9, 409);
+  await upload(b, 1);
+  await upload(b, 9, 409);
+  await upload(c, 1);
+  await upload(c, 9, 409);
+  assert.equal((await (await mf.getR2Bucket("AUDIO")).list()).objects.length, 4);
+  await api(200, track, a, "DELETE");
+  await upload(a, 1);
+  await api(404, track, listener);
+  const [grant] = await (await api(200, "invites", a)).json();
+  assert.equal(grant.label, "Друг");
+  assert.ok(grant.claimed && !grant.digest && !grant.code);
+  await api(404, "invites/" + grant.id, c, "DELETE");
+  await api(200, "invites/" + grant.id, a, "DELETE");
+  await api(401, track, listener);
+  await api(200, "session", a, "DELETE");
+  await api(401, track, a);
+  let limited = false;
+  for (let i = 0; i < 18 && !limited; i++) limited = (await auth("wrong", [401, 429])).status === 429;
+  assert.ok(limited);
+  console.log("Cloud OK: concurrent writes, three budgets, warning, immutable grants, revocation, logout, throttling");
+} finally { await mf.dispose(); }
+
+mf = emulator(bindings, false);
+try {
+  const owner = cookie(await auth(codes[0]));
+  await upload(owner, 1, 503);
+  await upload(owner, 1, 503);
+  const pending = await catalog(owner);
+  assert.equal(pending.used, size);
+  assert.equal(pending.reserved, 1);
+  assert.deepEqual(pending.items, []);
+  await api(404, "music/" + digest(wav(1)), owner);
+} finally { await mf.dispose(); }
+mf = emulator({});
+try {
+  await auth(codes[0], 503);
+  console.log("Cloud OK: fail closed without secret, failed R2 write remains charged exactly once");
+} finally { await mf.dispose(); }
