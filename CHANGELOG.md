@@ -2,6 +2,8 @@
 
 ## Owlbear Bard — Unreleased
 
+- Added opt-in library-wide listener access, live permission changes, owner-approved session extensions and immediate revocation for subsequent audio requests.
+
 - Prepared a separate private R2 Worker with SQLite-backed quota reservations, scoped invitations, durable sessions and request limits.
 - Added bilingual access management, storage warnings, restricted v1 export fields and a resumable transfer from the local catalog.
 - Added local cloud integration checks, a dry-run build and a manual update workflow for an existing deployment.

@@ -20,13 +20,16 @@ function wav(value) {
   return bytes;
 }
 const size = wav(0).length;
-function options(bindings, bucket = true) {
+const workerSource = await readFile(config.main, "utf8");
+function options(bindings, bucket = true, time) {
   const rate = config.ratelimits[0];
   const control = config.durable_objects.bindings[0];
   return {
     ...convertV4MiniflareOptions({
       modules: [config.main, "cloud-catalog.mjs", "worker.mjs", "music-api.mjs", "audio-format.mjs"]
-        .map(path => ({ type: "ESModule", path })),
+        .map(path => path === config.main && time
+          ? { type: "ESModule", path, contents: "Date.now = () => " + time + ";\n" + workerSource }
+          : { type: "ESModule", path }),
       compatibilityDate: config.compatibility_date, host: "127.0.0.1", port: 0, cf: false,
       bindings, r2Buckets: bucket ? [config.r2_buckets[0].binding] : [],
       durableObjects: { [control.name]: { className: control.class_name, useSQLite: true } },
@@ -49,9 +52,9 @@ async function api(expected, path, cookie = "", method = "GET", headers = {}, bo
   return response;
 }
 const auth = (code, expected = 200) => api(expected, "session", "", "POST", { "X-Code": code });
-function cookie(result) {
+function cookie(result, listener = false) {
   const value = result.headers.get("set-cookie");
-  for (const flag of ["Secure", "HttpOnly", "Partitioned", "Path=/", "SameSite=None", "Max-Age=2592000"])
+  for (const flag of ["Secure", "HttpOnly", "Partitioned", "Path=/", "SameSite=None", listener ? "Max-Age=7776000" : "Max-Age=2592000"])
     assert.ok(value.includes(flag));
   return value.split(";")[0];
 }
@@ -88,7 +91,7 @@ try {
   const { code } = await invite(a, id);
   const attempts = await Promise.all([auth(code, [200, 401]), auth(code, [200, 401])]);
   assert.deepEqual(attempts.map(r => r.status).sort(), [200, 401]);
-  const listener = cookie(attempts.find(r => r.ok));
+  const listener = cookie(attempts.find(r => r.ok), true);
   await api(403, "music", listener);
   await api(403, "invites", listener);
   await upload(listener, 2, 403);
@@ -122,7 +125,7 @@ try {
   await api(200, "invites/" + grant.id, a, "DELETE");
   await api(401, track, listener);
   const another = await invite(a, id);
-  const guest = cookie(await auth(another.code));
+  const guest = cookie(await auth(another.code), true);
   await api(200, "session", guest, "DELETE");
   await api(401, track, guest);
   assert.deepEqual(await (await api(200, "invites", a)).json(), []);
@@ -200,3 +203,79 @@ try {
   await local.dispose();
   await mf.dispose();
 }
+
+// Freeze the clock only in this Miniflare isolate. No request may supply the server time.
+const startTime = Date.now();
+const day = 86400;
+const clock = days => options(bindings, true, startTime + days * day * 1000);
+mf = new Miniflare(clock(0));
+try {
+  const owner = cookie(await auth(codes[0]));
+  const other = cookie(await auth(codes[1]));
+  const whole = { "X-Access": "library" };
+  const first = digest(wav(1)), second = digest(wav(2)), foreign = digest(wav(3));
+  const selected = { "X-Access": "selected", "X-Files": first };
+  const grants = async who => (await api(200, "invites", who)).json();
+  await upload(owner, 1);
+  await upload(other, 3);
+  const issued = await api(201, "invites", owner, "POST", { ...whole, "X-Label": "Trusted" });
+  const [pending] = await grants(owner);
+  const path = "invites/" + pending.id;
+  const renew = (who, grant, expected) => api(expected, path + "/extend", who, "POST", { "X-Expires": String(grant.expires) });
+  await renew(owner, pending, 404);
+  const guest = cookie(await auth((await issued.json()).code), true);
+  const [active] = await grants(owner);
+  assert.equal(active.scope, "library");
+  assert.deepEqual(active.files, []);
+  await api(200, "music/" + first, guest, "HEAD");
+  await upload(owner, 2);
+  await api(206, "music/" + second, guest, "GET", { Range: "bytes=0-1" });
+  await api(404, "music/" + foreign, guest);
+  await api(403, "music", guest);
+  await upload(guest, 9, 403);
+  await api(403, "music/" + first, guest, "DELETE");
+  await api(403, path, guest, "PATCH", whole);
+  await api(403, path, guest, "DELETE");
+  await renew(guest, active, 403);
+  await renew(other, active, 404);
+  await api(404, path, other, "PATCH", whole);
+  for (const bad of [{}, { ...whole, "X-Files": first }, { "X-Access": "any" }, { "X-Access": "selected" }])
+    await api(400, path, owner, "PATCH", bad);
+  await api(404, path, owner, "PATCH", { ...selected, "X-Files": foreign });
+  await api(200, path, owner, "PATCH", selected);
+  const [limited] = await grants(owner);
+  assert.deepEqual(limited.files, [first]);
+  assert.equal(limited.scope, "selected");
+  assert.equal(limited.expires, active.expires);
+  await api(404, "music/" + second, guest, "GET", { Range: "bytes=0-1", ...whole });
+  await api(200, "music/" + first, guest, "HEAD");
+  await api(200, path, owner, "PATCH", { ...selected, "X-Files": second });
+  await api(404, "music/" + first, guest, "HEAD");
+  await api(206, "music/" + second, guest, "GET", { Range: "bytes=0-1" });
+  await api(200, path, owner, "PATCH", selected);
+  await api(200, "music/" + first, owner, "DELETE");
+  await upload(owner, 1);
+  await api(404, "music/" + first, guest);
+  assert.deepEqual((await grants(owner))[0].files, []);
+  await api(200, path, owner, "PATCH", whole);
+  await api(200, "music/" + first, guest, "HEAD");
+  const renewed = await (await renew(owner, active, 200)).json();
+  assert.equal(renewed.expires, active.expires + 30 * day);
+  await renew(owner, active, 409);
+  const unextended = cookie(await auth((await invite(owner, first)).code), true);
+  const expired = (await grants(owner)).find(grant => grant.id !== active.id);
+  await mf.setOptions(clock(31));
+  await api(401, "session", unextended);
+  await api(401, "session", owner);
+  await api(200, "music/" + second, guest, "HEAD");
+  const currentOwner = cookie(await auth(codes[0]));
+  await api(404, "invites/" + expired.id + "/extend", currentOwner, "POST", { "X-Expires": String(expired.expires) });
+  const ninety = await (await renew(currentOwner, renewed, 200)).json();
+  const max = await (await renew(currentOwner, ninety, 200)).json();
+  await renew(currentOwner, max, 409);
+  await api(200, path, currentOwner, "DELETE");
+  await api(401, "music/" + second, guest, "GET", { Range: "bytes=0-1" });
+  await renew(currentOwner, max, 404);
+  await api(404, path, currentOwner, "PATCH", whole);
+  console.log("Cloud OK: library-wide grants, live scope changes, cross-library isolation, renewal, expiration and revocation");
+} finally { await mf.dispose(); }

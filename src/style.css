@@ -1313,7 +1313,10 @@ button:disabled { cursor: default; opacity: .5; }
 .music .grants summary { cursor: pointer; padding-block: 6px; font-weight: 600; }
 .music .issued:not([hidden]) { display: grid; gap: 6px; margin-top: 10px; }
 .music .issued input { width: 100%; font-family: monospace; }
-.music .listeners > div { display: flex; gap: 8px; justify-content: space-between; align-items: center; overflow-wrap: anywhere; }
+.music .grant-scope { width: 100%; margin-bottom: 8px; }
+.music .listeners > div { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding-top: 10px; }
+.music .listeners span { flex: 1 1 210px; overflow-wrap: anywhere; }
+.music .listeners button { min-height: 32px; padding: 6px 8px; }
 .music .disconnect:not([hidden]) { margin-bottom: 10px; }
 .music [hidden] { display: none; }
 .music .move-fields { margin-bottom: 8px; }

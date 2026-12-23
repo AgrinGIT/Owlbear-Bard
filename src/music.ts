@@ -16,7 +16,7 @@ export function filterSongs(items: Song[], query: string, folder: string, key: s
 }
 
 type Song = { addedAt: number; id: string; name: string; folder: string; format: string; size: number };
-type Grant = { id: string; label: string; expires: number; claimed: number };
+type Grant = { id: string; label: string; expires: number; claimed: number; scope: "selected" | "library"; files: string[] };
 type Catalog = { warning?: boolean; reserved?: number; items: Song[]; used: number; limits: { total: number; file: number; count: number } };
 type Options = {
   manager: boolean;
@@ -104,10 +104,15 @@ export function openMusic(options: Options) {
       </div>
       <details class="grants" hidden>
         <summary>${t("Listener access")}</summary>
-        <p>${t("Select tracks, then create a separate invitation for each listener.")}</p>
+        <p>${t("Choose the tracks below or grant access to all current and future audio in this library.")}</p>
+        <select class="grant-scope" aria-label="${t("Listening permissions")}">
+          <option value="selected">${t("Selected tracks only")}</option>
+          <option value="library">${t("Entire library, including future uploads")}</option>
+        </select>
         <div class="music-tools">
           <input maxlength="40" aria-label="${t("Listener name")}" placeholder="${t("Listener name")}">
           <button class="primary invite" disabled>${t("Invite")}</button>
+          <button class="secondary cancel-invite" hidden>${t("Cancel")}</button>
         </div>
         <label class="issued" hidden>${t("Send privately. Single use within 24 hours. Access lasts 30 days.")}
           <input readonly autocomplete="off">
@@ -132,6 +137,9 @@ export function openMusic(options: Options) {
   const queue = get(".queue");
   const grants = get<HTMLDetailsElement>(".grants");
   const invite = get<HTMLButtonElement>(".invite");
+  const scope = get<HTMLSelectElement>(".grant-scope");
+  const cancelEdit = get<HTMLButtonElement>(".cancel-invite");
+  let editing: Grant | undefined;
   const label = get<HTMLInputElement>(".grants input");
   const issued = get<HTMLInputElement>(".issued input");
   const logout = get<HTMLButtonElement>(".disconnect");
@@ -210,21 +218,29 @@ export function openMusic(options: Options) {
 
   function selection() {
     const count = selected.size;
-    all.checked = count > 0 && count === get(".songs").children.length;
-    all.indeterminate = count > 0 && !all.checked;
-    move.disabled = erase.disabled = !count;
-    invite.disabled = !count || !label.value.trim();
+    const rows = get(".songs").querySelectorAll<HTMLInputElement>(".select-song");
+    const checked = Array.from(rows).filter(row => row.checked).length;
+    all.checked = checked > 0 && checked === rows.length;
+    all.indeterminate = checked > 0 && !all.checked;
+    move.disabled = erase.disabled = !!editing || !count;
+    invite.disabled = (scope.value === "selected" && !count) || !label.value.trim();
     if (!count) moveFields.hidden = true;
     get(".count").textContent = String(count);
   }
 
-  function reset() { selected.clear(); render(); }
+  function reset() {
+    // Filtering during an edit must not silently revoke hidden tracks.
+    if (!editing) selected.clear();
+    render();
+  }
   search.oninput = reset;
   sort.onchange = () => { reverse = sort.value === "addedAt"; reorder(); };
   get(".direction").onclick = () => { reverse = !reverse; reorder(); };
   all.onchange = () => {
-    selected.clear();
-    if (all.checked) for (const item of visible()) selected.add(item.id);
+    for (const item of visible()) {
+      if (all.checked) selected.add(item.id);
+      else selected.delete(item.id);
+    }
     render();
   };
   function used(song: Song) {
@@ -338,39 +354,92 @@ export function openMusic(options: Options) {
 
   const clearInvite = () => { issued.value = ""; get(".issued").hidden = true; };
   issued.onclick = () => issued.select();
-  label.oninput = selection;
+  label.oninput = scope.onchange = selection;
+  function editAccess(row?: Grant) {
+    editing = row;
+    clearInvite();
+    label.readOnly = !!row;
+    label.value = row?.label ?? "";
+    scope.value = row?.scope ?? "selected";
+    invite.textContent = row ? t("Save") : t("Invite");
+    cancelEdit.hidden = !row;
+    moveFields.hidden = true;
+    selected.clear();
+    if (row) {
+      search.value = filter.value = "";
+      for (const id of row.files) selected.add(id);
+      scope.focus();
+    }
+    render();
+  }
+  cancelEdit.onclick = () => editAccess();
+  let loadRevision = 0;
   async function showListeners() {
     const listeners = get(".listeners");
+    const revision = ++loadRevision;
     const rows = await api<Grant[]>("invites");
+    if (revision !== loadRevision || !grants.open) return;
     listeners.replaceChildren();
     for (const row of rows) {
       const line = document.createElement("div");
+      const edit = document.createElement("button");
+      edit.className = "secondary";
+      edit.textContent = t("Edit");
+      edit.onclick = () => editAccess(row);
+      const extend = document.createElement("button");
+      extend.className = "secondary";
+      extend.textContent = t("Extend 30 days");
+      extend.hidden = !row.claimed;
+      extend.onclick = () => {
+        if (!confirm(t("Extend access by 30 days?") + " " + row.label)) return;
+        void run(() => api("invites/" + row.id + "/extend", "POST", { "X-Expires": String(row.expires) }));
+      };
       const revoke = document.createElement("button");
       revoke.className = "danger-text";
       revoke.textContent = t("Revoke");
       revoke.onclick = () => {
         if (!confirm(t("Revoke access?") + " " + row.label)) return;
-        void run(async () => { clearInvite(); await api("invites/" + row.id, "DELETE"); });
+        void run(async () => {
+          await api("invites/" + row.id, "DELETE");
+          if (editing?.id === row.id) editAccess();
+          clearInvite();
+        });
       };
       const expiry = new Date(row.expires * 1000).toLocaleString(language);
-      line.append(row.label + " · " + t(row.claimed ? "Active until" : "Claim by") + " " + expiry, revoke);
+      const detail = document.createElement("span");
+      const access = row.scope === "library" ? t("Entire library, including future uploads") : t("Selected tracks only") + " · " + row.files.length;
+      detail.textContent = row.label + " · " + access + " · " + t(row.claimed ? "Active until" : "Claim by") + " " + expiry;
+      line.append(detail, edit, extend, revoke);
       listeners.append(line);
     }
   }
   grants.ontoggle = () => {
-    if (!grants.open) clearInvite();
+    if (!grants.open) {
+      clearInvite();
+      if (editing || scope.value === "library") editAccess();
+    }
     else void showListeners().catch(error => { status.textContent = message(error); });
   };
-  invite.onclick = () => void run(async () => {
-    clearInvite();
-    const result = await api<{code: string}>("invites", "POST", {
-      "X-Files": [...selected].join(","), "X-Label": encodeURIComponent(label.value.trim()),
+  invite.onclick = () => {
+    const entire = scope.value === "library";
+    if (entire && !confirm(t("Allow all current and future tracks in this library?") + " " + label.value.trim())) return;
+    const headers = entire ? { "X-Access": "library" } : { "X-Access": "selected", "X-Files": [...selected].join(",") };
+    void run(async () => {
+      clearInvite();
+      if (editing) {
+        await api("invites/" + editing.id, "PATCH", headers);
+        editAccess();
+        return;
+      }
+      const result = await api<{code: string}>("invites", "POST", {
+        ...headers, "X-Label": encodeURIComponent(label.value.trim()),
+      });
+      label.value = "";
+      scope.value = "selected";
+      issued.value = result.code;
+      get(".issued").hidden = false;
     });
-    label.value = "";
-    issued.value = result.code;
-    get(".issued").hidden = false;
-    issued.select();
-  });
+  };
   logout.onclick = async () => {
     if (busy || !confirm(t("Sign out of cloud audio? A listener will need a new invitation."))) return;
     logout.disabled = true;
@@ -397,7 +466,11 @@ export function openMusic(options: Options) {
     if (cloud && grants.open) await showListeners();
     pending.splice(0, pending.length, ...data.items);
     measure();
-    selected.clear();
+    if (!editing) selected.clear();
+    else {
+      const available = new Set(data.items.map(item => item.id));
+      for (const id of selected) if (!available.has(id)) selected.delete(id);
+    }
     catalog.hidden = false;
     render();
   }
