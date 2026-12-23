@@ -37,7 +37,7 @@ const fields = (name: string, folder: string) => ({
 });
 
 async function api<T>(path: string, method = "GET", headers = {}): Promise<T> {
-  const response = await fetch("/api/" + path, { method, headers: { "X-Bard": "1", ...headers } });
+  const response = await fetch("/api/" + path, { method, redirect: "error", headers: { "X-Bard": "1", ...headers } });
   if (!response.headers.get("Content-Type")?.includes("application/json")) {
     throw new Error(t("Start npm run dev:r2 and open the extension on port 8787."));
   }
@@ -388,7 +388,7 @@ export function openMusic(options: Options) {
     filter.replaceChildren(new Option(t("All folders"), ""), ...folders.map(f => new Option(f, f)));
     if (folders.includes(previous)) filter.value = previous;
     get("datalist").replaceChildren(...folders.map(f => new Option(f, f)));
-    status.textContent = `${cloud ? t("Cloud R2") : bi("Local R2", "Локальный R2")} · ${data.items.length}/${data.limits.count} · ${sizeLabel(data.used)} / ${sizeLabel(data.limits.total)} · ${bi("Files persist after closing.", "Файлы сохраняются после закрытия.")}`;
+    status.textContent = `${cloud ? t("Cloud R2") : bi("Local R2", "Локальный R2")} · ${data.items.length + (data.reserved ?? 0)}/${data.limits.count} · ${sizeLabel(data.used)} / ${sizeLabel(data.limits.total)} · ${bi("Files persist after closing.", "Файлы сохраняются после закрытия.")}`;
     const budget = get(".budget");
     budget.hidden = !data.warning && !data.reserved;
     budget.textContent = [data.warning && t("Storage or file count has reached 80% of a limit."),
@@ -471,7 +471,11 @@ export function openMusic(options: Options) {
       if (error instanceof Error && "cloud" in error && error.cloud) cloud = true;
       const hint = cloud ? t(options.manager ? "Use your private owner code." : "Use the single-use invitation from your host.")
         : t(options.manager ? "Paste the value after Owner in the current access.txt." : "Paste the value after Listener in the current access.txt.");
-      status.textContent = message(error) + " " + (cloud || location.hostname === "localhost" || location.hostname === "127.0.0.1" ? hint : "");
+      if (cloud && error instanceof Error && error.message === "Access code required.") {
+        status.textContent = login ? t("Session cookie blocked. Check browser permissions before trying again.") : hint;
+      } else {
+        status.textContent = message(error) + (["localhost", "127.0.0.1"].includes(location.hostname) && !cloud ? " " + hint : "");
+      }
       code.focus();
     } finally { button.disabled = false; }
   }

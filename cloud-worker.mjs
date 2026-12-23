@@ -140,7 +140,10 @@ export class BardControl {
       const key = valid(token) ? await hash(token) : null;
       const now = Math.floor(Date.now() / 1000);
       if (path === "/api/session" && method === "DELETE") {
-        if (key) this.sql.exec("DELETE FROM sessions WHERE token=?", key);
+        if (key) {
+          const removed = this.sql.exec("DELETE FROM sessions WHERE token=? RETURNING invitation", key).toArray()[0];
+          if (removed?.invitation) this.sql.exec("DELETE FROM grants WHERE id=?", removed.invitation);
+        }
         return sessionResponse("", false);
       }
       if (path === "/api/session" && method === "POST") return await this.login(request, list);

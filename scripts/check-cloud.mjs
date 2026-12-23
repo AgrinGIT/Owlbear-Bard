@@ -121,6 +121,11 @@ try {
   await api(404, "invites/" + grant.id, c, "DELETE");
   await api(200, "invites/" + grant.id, a, "DELETE");
   await api(401, track, listener);
+  const another = await invite(a, id);
+  const guest = cookie(await auth(another.code));
+  await api(200, "session", guest, "DELETE");
+  await api(401, track, guest);
+  assert.deepEqual(await (await api(200, "invites", a)).json(), []);
   await api(200, "session", a, "DELETE");
   await api(401, track, a);
   let limited = false;

@@ -257,6 +257,7 @@ const ru: Record<string, string> = {
   "Playback": "Воспроизведение",
   "Scene": "Сцена",
   "Backup blocked. Replace legacy URLs with private parameters or fragments.": "Экспорт остановлен. Замените старые ссылки с приватными параметрами или фрагментами.",
+  "Session cookie blocked. Check browser permissions before trying again.": "Браузер не сохранил сессию. Проверьте разрешения cookie. Слушателю нужен новый код.",
   "Cloud service unavailable.": "Облачный сервис недоступен.",
   "Too many requests. Wait a minute.": "Слишком много запросов. Подождите минуту.",
   "Select tracks and name the invitation.": "Выберите записи и укажите имя слушателя.",
